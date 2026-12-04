@@ -45,6 +45,8 @@ class ZwiftBleController(
 
         val RIDE_ON_HANDSHAKE = byteArrayOf(0x52, 0x69, 0x64, 0x65, 0x4F, 0x6E) // "RideOn"
 
+        private const val WATCHDOG_POLL_MS = 500L
+
         private val _discoveredAddresses = MutableStateFlow<List<String>>(emptyList())
         val discoveredAddresses: StateFlow<List<String>> = _discoveredAddresses.asStateFlow()
 
@@ -87,12 +89,27 @@ class ZwiftBleController(
     private val podActiveMasks = ConcurrentHashMap<String, Int>() // address -> last activeMask
     private val lastLoggedPayloadHex = ConcurrentHashMap<String, String>()
     private val lastPacketAtMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of the newest notification
-    private val reconnectNotBeforeMs = ConcurrentHashMap<String, Long>() // address -> earliest elapsedRealtime() a rediscovery may connect
+    private val fourArrowSessions = ConcurrentHashMap<String, FourArrowSession>() // address -> state of the running 4-Arrow handshake
+    private val advertLastMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of its newest advertisement
+    private val pendingReleaseHoldMs = ConcurrentHashMap<String, Long>() // address -> reconnect hold asked for by the release in progress
+    private val reconnectGates = ConcurrentHashMap<String, ReconnectGate>()
     private val pendingCccdWrites = ConcurrentHashMap<String, ArrayDeque<Pair<BluetoothGattCharacteristic, ByteArray>>>()
     private val subscribedNotifyChars = ConcurrentHashMap<String, MutableSet<UUID>>()
     private val rideOnRetried = ConcurrentHashMap<String, Boolean>()
 
+    /** Earliest moment a rediscovery may connect; [untilBack] also admits it once the pod is back after being away. */
+    private class ReconnectGate(val untilMs: Long, val untilBack: Boolean)
+
+    private class FourArrowSession(val handshakeAtMs: Long) {
+        @Volatile var trafficAfterBoot: Boolean = false
+        @Volatile var unlockRequestSeen: Boolean = false
+    }
+
     private class PodWatchdog(val address: String, val job: Job)
+
+    private val _controllerNotice = MutableStateFlow<PodKeepAlivePolicy.Notice?>(null)
+    /** What the user should know about the connected 4-Arrow pod; null while it simply works. */
+    val controllerNotice: StateFlow<PodKeepAlivePolicy.Notice?> = _controllerNotice.asStateFlow()
 
     @Volatile
     private var leftPodWatchdog: PodWatchdog? = null
@@ -108,9 +125,13 @@ class ZwiftBleController(
                 _discoveredAddresses.value = (_discoveredAddresses.value + address).takeLast(20)
             }
             if (activeGatts.containsKey(address)) return
-            // A pod that just disconnected gets time to finish its own link teardown before we connect again.
-            val notBefore = reconnectNotBeforeMs[address]
-            if (notBefore != null && SystemClock.elapsedRealtime() < notBefore) return
+            val now = SystemClock.elapsedRealtime()
+            val previousAdvert = advertLastMs.put(address, now)
+            reconnectGates[address]?.let { gate ->
+                val cameBack = previousAdvert != null && now - previousAdvert >= PodKeepAlivePolicy.AWAY_MS
+                if (now < gate.untilMs && !(gate.untilBack && cameBack)) return
+                reconnectGates.remove(address, gate)
+            }
 
             // Single-controller modes connect at most one pod so any second controller stays free.
             if (currentConfig.podAssignment.isSingleControllerMode && hasLiveOrPendingClient()) {
@@ -190,7 +211,7 @@ class ZwiftBleController(
         )
         _connectionState.value = BleConnectionState.SCANNING
         isScanning = true
-        reconnectNotBeforeMs.clear()
+        reconnectGates.clear()
         startTicker()
         scanner.startScan(filters, settings, scanCallback)
     }
@@ -372,7 +393,7 @@ class ZwiftBleController(
                 DiagnosticLogger.info(LogCategory.BLE, "'RideOn' handshake complete on ${device.address}")
                 updateConnectionState()
                 if (PodKeepAlivePolicy.manages(podType)) {
-                    scheduleLeftPodWatchdog(device)
+                    armFourArrowWatchdog(device)
                 }
             } else if (gatt != null && rideOnRetried[device.address] != true) {
                 rideOnRetried[device.address] = true
@@ -435,7 +456,12 @@ class ZwiftBleController(
 
     private fun handleMeasurementNotification(address: String, isLeftPod: Boolean, charUuid: UUID, value: ByteArray) {
         if (value.isEmpty()) return
-        lastPacketAtMs[address] = SystemClock.elapsedRealtime()
+        val now = SystemClock.elapsedRealtime()
+        lastPacketAtMs[address] = now
+        val fourArrow = fourArrowSessions[address]
+        if (fourArrow != null && now - fourArrow.handshakeAtMs >= PodKeepAlivePolicy.BOOT_BURST_MS) {
+            fourArrow.trafficAfterBoot = true
+        }
         if (charUuid == COMMAND_RESPONSE_CHAR_UUID) {
             val ascii = String(value, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E]"), ".")
             val hex = value.joinToString(" ") { "%02X".format(it) }
@@ -463,9 +489,15 @@ class ZwiftBleController(
         }
 
         if (mask == null) {
-            DiagnosticLogger.info(LogCategory.PACKET, "Non-0x23 packet from $address (msgId=0x${"%02X".format(msgId)}): [$hex]")
+            if (ZwiftPacketParser.isZwiftUnlockRequest(value)) {
+                if (fourArrow != null) fourArrow.unlockRequestSeen = true
+                DiagnosticLogger.info(LogCategory.PACKET, "Zwift unlock request from $address: the pod is not unlocked by the Zwift app [$hex]")
+            } else {
+                DiagnosticLogger.info(LogCategory.PACKET, "Non-0x23 packet from $address (msgId=0x${"%02X".format(msgId)}): [$hex]")
+            }
             return
         }
+        if (mask != 0) fourArrow?.trafficAfterBoot = true
 
         if (parsedMask != 0 && mask == 0) {
             DiagnosticLogger.warn(
@@ -533,43 +565,83 @@ class ZwiftBleController(
     }
 
     /**
-     * Never interrupts a working 4-Arrow session. The pod is only re-established once it has stopped
-     * sending anything, and the running scanner then reconnects it exactly like a fresh discovery.
+     * Follows one 4-Arrow session from its 'RideOn' handshake (see PodKeepAlivePolicy). A pod that
+     * works is left alone, one that asked for Zwift's unlock is re-established ahead of the 60s limit,
+     * and one that falls silent is released; the running scanner reconnects it when it is back.
      */
-    private fun scheduleLeftPodWatchdog(leftDevice: BluetoothDevice) {
+    private fun armFourArrowWatchdog(leftDevice: BluetoothDevice) {
         leftPodWatchdog?.job?.cancel()
         val address = leftDevice.address
         val thresholdMs = PodKeepAlivePolicy.silenceThresholdMs(currentConfig.leftPodAutoReconnectSec)
-        lastPacketAtMs[address] = SystemClock.elapsedRealtime()
         if (thresholdMs <= 0L) {
             leftPodWatchdog = null
+            fourArrowSessions.remove(address)
             DiagnosticLogger.info(LogCategory.BLE, "4-Arrow pod $address keep-alive check is off")
             return
         }
+        val session = FourArrowSession(SystemClock.elapsedRealtime())
+        fourArrowSessions[address] = session
+        lastPacketAtMs[address] = session.handshakeAtMs
         DiagnosticLogger.info(
             LogCategory.BLE,
-            "4-Arrow pod $address is only re-established if it falls silent for ${thresholdMs / 1000L}s"
+            "4-Arrow pod $address connected: refreshed before Zwift's 60s limit while it needs the Zwift unlock, released after ${thresholdMs / 1000L}s of silence"
         )
         leftPodWatchdog = PodWatchdog(
             address,
             scope.launch {
                 while (isActive) {
-                    val lastPacketAt = lastPacketAtMs[address] ?: return@launch
                     val now = SystemClock.elapsedRealtime()
-                    if (!PodKeepAlivePolicy.isSilent(thresholdMs, lastPacketAt, now)) {
-                        delay(thresholdMs - (now - lastPacketAt))
-                        continue
-                    }
-                    val gatt = activeGatts[address] ?: return@launch
-                    DiagnosticLogger.warn(
-                        LogCategory.BLE,
-                        "4-Arrow pod $address has been silent for ${thresholdMs / 1000L}s; re-establishing its session"
+                    val lastPacketAt = lastPacketAtMs[address] ?: return@launch
+                    val phase = PodKeepAlivePolicy.phase(
+                        now - session.handshakeAtMs,
+                        session.trafficAfterBoot,
+                        session.unlockRequestSeen,
+                        now - lastPacketAt,
+                        thresholdMs
                     )
-                    forceDisconnect(address, gatt)
-                    return@launch
+                    when (phase) {
+                        PodKeepAlivePolicy.SessionPhase.SILENT -> {
+                            DiagnosticLogger.warn(
+                                LogCategory.BLE,
+                                "4-Arrow pod $address has been silent for ${thresholdMs / 1000L}s; releasing it so it can switch off"
+                            )
+                            _controllerNotice.value = PodKeepAlivePolicy.Notice.NOT_RESPONDING
+                            val gatt = activeGatts[address] ?: return@launch
+                            release(address, gatt, PodKeepAlivePolicy.LOCKED_RELEASE_HOLD_MS)
+                            return@launch
+                        }
+                        PodKeepAlivePolicy.SessionPhase.REFRESH_BEFORE_LIMIT -> {
+                            waitForButtonsReleased(address, now + PodKeepAlivePolicy.RELEASE_WAIT_MS)
+                            ensureActive()
+                            val gatt = activeGatts[address] ?: return@launch
+                            DiagnosticLogger.info(
+                                LogCategory.BLE,
+                                "4-Arrow pod $address has no Zwift unlock; refreshing its session ahead of the 60s limit"
+                            )
+                            release(address, gatt, 0L)
+                            return@launch
+                        }
+                        // A new session keeps the previous notice until it has shown which state it is in.
+                        else -> if (phase != PodKeepAlivePolicy.SessionPhase.STARTING) {
+                            _controllerNotice.value = PodKeepAlivePolicy.noticeFor(phase, session.unlockRequestSeen)
+                        }
+                    }
+                    delay(WATCHDOG_POLL_MS)
                 }
             }
         )
+    }
+
+    private suspend fun waitForButtonsReleased(address: String, deadlineMs: Long) {
+        while (SystemClock.elapsedRealtime() < deadlineMs && (podActiveMasks[address] ?: 0) != 0) {
+            delay(100L)
+        }
+    }
+
+    /** Disconnects [gatt] and, through the link-closed cleanup, holds the pod's rediscovery for [holdMs]. */
+    private fun release(address: String, gatt: BluetoothGatt, holdMs: Long) {
+        pendingReleaseHoldMs[address] = holdMs
+        forceDisconnect(address, gatt)
     }
 
     private fun forceDisconnect(address: String, gatt: BluetoothGatt) {
@@ -597,9 +669,18 @@ class ZwiftBleController(
         subscribedNotifyChars.remove(address)
         rideOnRetried.remove(address)
         lastPacketAtMs.remove(address)
+        fourArrowSessions.remove(address)
+        val holdMs = pendingReleaseHoldMs.remove(address) ?: 0L
         if (PodKeepAlivePolicy.manages(podTypes[address])) {
-            // Reconnecting within a few ms of the drop leaves the 4-Arrow pod handshake-able but mute.
-            reconnectNotBeforeMs[address] = SystemClock.elapsedRealtime() + PodKeepAlivePolicy.RECONNECT_SETTLE_MS
+            // Its next advertisement is not a return. Give the link a moment to settle, or a released
+            // pod time to switch off (~1 minute) or to pair with Zwift, before connecting it again.
+            val now = SystemClock.elapsedRealtime()
+            advertLastMs.remove(address)
+            reconnectGates[address] = if (holdMs > 0L) {
+                ReconnectGate(now + holdMs, untilBack = true)
+            } else {
+                ReconnectGate(now + PodKeepAlivePolicy.RECONNECT_SETTLE_MS, untilBack = false)
+            }
         }
         val remainingMask = podActiveMasks.values.fold(0) { acc, mask -> acc or mask }
         gestureEngine.clearDisconnectedButtons(remainingMask)
@@ -610,6 +691,7 @@ class ZwiftBleController(
     override fun disconnect() {
         leftPodWatchdog?.job?.cancel()
         leftPodWatchdog = null
+        _controllerNotice.value = null
         tickerJob?.cancel()
         tickerJob = null
         if (isScanning && bluetoothAdapter?.isEnabled == true) {
@@ -632,7 +714,10 @@ class ZwiftBleController(
         subscribedNotifyChars.clear()
         rideOnRetried.clear()
         lastPacketAtMs.clear()
-        reconnectNotBeforeMs.clear()
+        fourArrowSessions.clear()
+        advertLastMs.clear()
+        pendingReleaseHoldMs.clear()
+        reconnectGates.clear()
         podTypes.clear()
         _pressedButtons.value = emptySet()
         gestureEngine.reset()

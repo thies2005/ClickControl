@@ -172,6 +172,7 @@ fun ClickControlApp(
     val openBikeError by BridgeForegroundService.openBikeServerErrorFlow.collectAsState()
     val lastIssue by DiagnosticLogger.lastIssue.collectAsState()
     val discovered by ZwiftBleController.discoveredAddresses.collectAsState()
+    val controllerNotice by BridgeForegroundService.controllerNoticeFlow.collectAsState()
 
     var config by remember {
         mutableStateOf(PresetStore.applyStartupDefaultPreset(ButtonMappingStore.loadFullConfiguration(context)))
@@ -289,6 +290,7 @@ fun ClickControlApp(
                                     openBikeServerRunning = openBikeServerRunning,
                                     openBikeError = openBikeError,
                                     lastIssue = lastIssue,
+                                    controllerNotice = controllerNotice,
                                     bleGranted = bleGranted,
                                     batteryExempt = batteryExempt,
                                     a11yEnabled = a11yEnabled,
@@ -448,6 +450,7 @@ private fun HomeTab(
     openBikeServerRunning: Boolean,
     openBikeError: String?,
     lastIssue: LogEntry?,
+    controllerNotice: PodKeepAlivePolicy.Notice?,
     bleGranted: Boolean,
     batteryExempt: Boolean,
     a11yEnabled: Boolean,
@@ -494,6 +497,14 @@ private fun HomeTab(
         openBikePort = config.openBikeServerPort,
         onToggleService = onToggleService
     )
+
+    if (controllerNotice != null && isRunning) {
+        ControllerNoticeCard(
+            notice = controllerNotice,
+            onOpenDiagnostics = onOpenDiagnostics,
+            onStopBridge = { if (isRunning) onToggleService() }
+        )
+    }
 
     if (!bleGranted || !batteryExempt || (accessibilityRequired && !a11yEnabled)) {
         Surface(
@@ -586,6 +597,60 @@ private fun HomeTab(
             pressedButtons = pressedButtons,
             onButtonTap = onEditButton
         )
+    }
+}
+
+@Composable
+private fun ControllerNoticeCard(
+    notice: PodKeepAlivePolicy.Notice,
+    onOpenDiagnostics: () -> Unit,
+    onStopBridge: () -> Unit
+) {
+    // Zwift's Click v2 firmware: the 4-Arrow pod only works for about a minute per connection unless
+    // the Zwift app unlocked it in the last ~24 hours (see PodKeepAlivePolicy).
+    val isLocked = notice == PodKeepAlivePolicy.Notice.NOT_RESPONDING
+    val title = if (isLocked) "4-Arrow controller is not responding" else "Controller needs a Zwift unlock"
+    val body = if (isLocked) {
+        "It accepts the connection but sends no buttons. Zwift's firmware locks this controller about a minute " +
+            "after connecting unless the Zwift app unlocked it in the last 24 hours. To unlock it: stop this " +
+            "bridge, pair the Click in the Zwift app for about 20 seconds, quit Zwift, then start the bridge " +
+            "again. Without Zwift it works for one minute each time you switch the controller off and on. " +
+            "Zwift does not lock the right-hand pod."
+    } else {
+        "Without it, Zwift's firmware stops this controller 60 seconds after connecting, so ClickControl " +
+            "reconnects it every 45 seconds and a button pressed during those few seconds is lost. To remove " +
+            "this, pair the Click in the Zwift app for about 20 seconds once a day, then quit Zwift."
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.tertiaryContainer
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                )
+            }
+            Text(
+                body,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.9f)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (isLocked) {
+                    FilledTonalButton(onClick = onStopBridge) { Text("Stop for Zwift") }
+                }
+                TextButton(onClick = onOpenDiagnostics) { Text("Diagnostics") }
+            }
+        }
     }
 }
 
@@ -1098,9 +1163,9 @@ private fun DiagnosticsScreen(
                         )
                         Text(
                             if (keepAliveSilenceSec > 0L) {
-                                "ClickControl enables 0x00000004 indications and never interrupts a working 4-Arrow (0x0B) session. If the controller falls silent for ${keepAliveSilenceSec}s, ClickControl reconnects it cleanly."
+                                "ClickControl enables 0x00000004 indications. A 4-Arrow (0x0B) controller that the Zwift app has not unlocked in the last 24 hours stops about 60 seconds after connecting: ClickControl reconnects it every 45 seconds before that limit, and releases it once it stays silent for ${keepAliveSilenceSec}s. Unlock it in the Zwift app to avoid both."
                             } else {
-                                "ClickControl enables 0x00000004 indications. Automatic reconnection of a silent 4-Arrow (0x0B) controller is off."
+                                "ClickControl enables 0x00000004 indications. Automatic reconnects of a 4-Arrow (0x0B) controller are off."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)

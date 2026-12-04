@@ -11,6 +11,16 @@ object ZwiftPacketParser {
     const val MAX_PACKET_SIZE = 64
     const val MAX_VARINT_BYTES = 5
 
+    /**
+     * Zwift's unlock request from a Click v2 4-Arrow pod: an ECDH public-key exchange it sends while
+     * no Zwift app has unlocked it in the last ~24 hours. Observed as `FF 03 00 0A 21 02 …`.
+     */
+    private val UNLOCK_REQUEST_PREFIX = byteArrayOf(0xFF.toByte(), 0x03, 0x00, 0x0A, 0x21)
+
+    fun isZwiftUnlockRequest(payload: ByteArray): Boolean =
+        payload.size > UNLOCK_REQUEST_PREFIX.size &&
+            UNLOCK_REQUEST_PREFIX.indices.all { payload[it] == UNLOCK_REQUEST_PREFIX[it] }
+
     fun parseActiveButtonMask(payload: ByteArray): Int? {
         if (payload.size < 3 || payload.size > MAX_PACKET_SIZE) return null
 

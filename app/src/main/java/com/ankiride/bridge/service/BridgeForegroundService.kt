@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.ankiride.bridge.anki.AnkiActionDispatcherImpl
 import com.ankiride.bridge.ble.ZwiftBleController
+import com.ankiride.bridge.ble.PodKeepAlivePolicy
 import com.ankiride.bridge.core.*
 import com.ankiride.bridge.mywhoosh.MyWhooshNetworkDispatcherImpl
 import com.ankiride.bridge.mywhoosh.OpenBikeControlClient
@@ -51,6 +52,10 @@ class BridgeForegroundService : Service() {
 
         private val _openBikeServerErrorFlow = MutableStateFlow<String?>(null)
         val openBikeServerErrorFlow: StateFlow<String?> = _openBikeServerErrorFlow.asStateFlow()
+
+        private val _controllerNoticeFlow = MutableStateFlow<PodKeepAlivePolicy.Notice?>(null)
+        /** Why the connected 4-Arrow controller does not work as expected; null while it does. */
+        val controllerNoticeFlow: StateFlow<PodKeepAlivePolicy.Notice?> = _controllerNoticeFlow.asStateFlow()
 
         var currentConfig: AppConfiguration = AppConfiguration()
             private set
@@ -211,6 +216,9 @@ class BridgeForegroundService : Service() {
             ble.connectionState.collect { state -> _connectionStateFlow.value = state }
         }
         collectJobs += serviceScope.launch {
+            ble.controllerNotice.collect { notice -> _controllerNoticeFlow.value = notice }
+        }
+        collectJobs += serviceScope.launch {
             server.connectedClientCountFlow.collect { count -> _openBikeConnectedClientsFlow.value = count }
         }
         collectJobs += serviceScope.launch {
@@ -246,6 +254,7 @@ class BridgeForegroundService : Service() {
         actionRouter = null
 
         _connectionStateFlow.value = BleConnectionState.DISCONNECTED
+        _controllerNoticeFlow.value = null
         _openBikeConnectedClientsFlow.value = 0
         _openBikeServerRunningFlow.value = false
         _openBikeServerErrorFlow.value = null

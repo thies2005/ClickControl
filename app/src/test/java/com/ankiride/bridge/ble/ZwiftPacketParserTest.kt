@@ -2,6 +2,7 @@ package com.ankiride.bridge.ble
 
 import com.ankiride.bridge.core.ClickButton
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -172,4 +173,19 @@ class ZwiftPacketParserTest {
             }
         }
     }
+
+    @Test fun recognisesZwiftsUnlockRequestFromAFourArrowPod() {
+        // Captured from a Click v2 4-Arrow pod 5s after 'RideOn' and again after a button press.
+        val first = wire(0xFF, 0x03, 0x00, 0x0A, 0x21, 0x02, 0xDB, 0x30, 0xBB, 0x9C, 0xB8, 0xB8, 0x6D, 0x21, 0x7F, 0x02, 0x4A, 0xF1, 0x39, 0x2D)
+        val second = wire(0xFF, 0x03, 0x00, 0x0A, 0x21, 0x03, 0x77, 0x2C, 0x13, 0x00, 0x84, 0xD7, 0xD7, 0x18, 0xED, 0x55, 0xD7, 0x8F, 0x62, 0x87)
+        assertTrue(ZwiftPacketParser.isZwiftUnlockRequest(first))
+        assertTrue(ZwiftPacketParser.isZwiftUnlockRequest(second))
+
+        // The status packet sent right after 'RideOn' is not a request, and neither is a bare prefix.
+        val status = wire(0xFF, 0x05, 0x00, 0xFA, 0x05, 0x18, 0x0A, 0x0C, 0x33, 0x34, 0x43, 0x34, 0x35, 0x39, 0x30, 0x43, 0x36, 0x46, 0x32, 0x39)
+        assertFalse(ZwiftPacketParser.isZwiftUnlockRequest(status))
+        assertFalse(ZwiftPacketParser.isZwiftUnlockRequest(wire(0xFF, 0x03, 0x00, 0x0A, 0x21)))
+    }
+
+    private fun wire(vararg bytes: Int): ByteArray = bytes.map { it.toByte() }.toByteArray()
 }
