@@ -63,9 +63,10 @@ class BridgeForegroundService : Service() {
             if (_isRunningFlow.value && active != null) {
                 active.bleController?.updateConfiguration(config)
                 active.syncOpenBikeServer()
+                val activeTarget = PresetStore.active(config)?.ankiTarget?.name ?: "NONE"
                 DiagnosticLogger.info(
                     LogCategory.SYSTEM,
-                    "Updated live configuration (preset='${PresetStore.activePresetName(config)}', mode=${config.podAssignment.name})"
+                    "Updated live configuration (preset='${PresetStore.activePresetName(config)}', ankiTarget=$activeTarget, mode=${config.podAssignment.name})"
                 )
                 return
             }

@@ -361,6 +361,9 @@ data class AppConfiguration(
     // Desktop / LAN AnkiConnect target
     val ubuntuAnkiConnectHost: String = "127.0.0.1",
     val ubuntuAnkiConnectPort: Int = 8765,
+    // Android: base interval of the 4-Arrow (0x0B) keep-alive check; a session is only re-established
+    // once the pod stays silent for twice this long (0 disables it). Desktop: periodic left-pod
+    // reconnect interval in two-controller mode (0 disables it).
     val leftPodAutoReconnectSec: Int = 55,
     val openBikeServerPort: Int = 21587,
     val useMyShiftTouchFallbackWhenNoClient: Boolean = false,

@@ -45,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ankiride.bridge.anki.AnkiAccessibilityBridge
+import com.ankiride.bridge.ble.PodKeepAlivePolicy
 import com.ankiride.bridge.ble.ZwiftBleController
 import com.ankiride.bridge.core.*
 import com.ankiride.bridge.mywhoosh.MyShiftOverlayCalibrator
@@ -1054,6 +1055,9 @@ private fun DiagnosticsScreen(
         if (selectedCategory == null) logs else logs.filter { it.category == selectedCategory }
     }
     val logPath = remember { DiagnosticLogger.logFilePath() }
+    val keepAliveSilenceSec = remember(config.leftPodAutoReconnectSec) {
+        PodKeepAlivePolicy.silenceThresholdMs(config.leftPodAutoReconnectSec) / 1000L
+    }
 
     Scaffold(
         topBar = {
@@ -1093,7 +1097,11 @@ private fun DiagnosticsScreen(
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            "ClickControl enables 0x00000004 indications and refreshes Left/4-Arrow (0x0B) connections every ${config.leftPodAutoReconnectSec}s to work around the 60s timeout without Zwift.",
+                            if (keepAliveSilenceSec > 0L) {
+                                "ClickControl enables 0x00000004 indications and never interrupts a working 4-Arrow (0x0B) session. If the controller falls silent for ${keepAliveSilenceSec}s, ClickControl reconnects it cleanly."
+                            } else {
+                                "ClickControl enables 0x00000004 indications. Automatic reconnection of a silent 4-Arrow (0x0B) controller is off."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                         )

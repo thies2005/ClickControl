@@ -24,9 +24,13 @@ class ActionRouter(
         val target = PresetStore.resolve(config, event.button, event.type) ?: MappedTargetAction.NONE
 
         val scopeLabel = activePreset?.name ?: "Default"
+        // Anki actions are dispatched to the preset's target, which can differ from what its name suggests.
+        val targetLabel = target.ankiAction?.let {
+            " [target=${capabilities.normalizeAnkiTarget(activePreset?.ankiTarget ?: AnkiTarget.ANKIDROID).name}]"
+        }.orEmpty()
         DiagnosticLogger.info(
             LogCategory.ROUTER,
-            "[$scopeLabel] ${event.button.displayName} (${event.type.name}) -> ${target.displayLabel(PlatformKind.ANDROID)}"
+            "[$scopeLabel] ${event.button.displayName} (${event.type.name}) -> ${target.displayLabel(PlatformKind.ANDROID)}$targetLabel"
         )
 
         if (context != null) {

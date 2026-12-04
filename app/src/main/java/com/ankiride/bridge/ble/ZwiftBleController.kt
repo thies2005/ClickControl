@@ -9,6 +9,7 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
+import android.os.SystemClock
 import com.ankiride.bridge.core.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -77,14 +78,24 @@ class ZwiftBleController(
         scope.launch { _gestureEvents.emit(event) }
     }
 
+    // Exactly one live GATT client and at most one in-flight connectGatt() per pod address.
+    private val gattLock = Any()
     private val activeGatts = ConcurrentHashMap<String, BluetoothGatt>()
+    private val pendingConnects = HashMap<String, Any>() // address -> token of the unfinished connect attempt; guarded by gattLock
     private val connectedPods = ConcurrentHashMap<String, Boolean>() // address -> isLeftPod
+    private val podTypes = ConcurrentHashMap<String, Byte>() // address -> advertised Zwift device id
     private val podActiveMasks = ConcurrentHashMap<String, Int>() // address -> last activeMask
     private val lastLoggedPayloadHex = ConcurrentHashMap<String, String>()
+    private val lastPacketAtMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of the newest notification
+    private val reconnectNotBeforeMs = ConcurrentHashMap<String, Long>() // address -> earliest elapsedRealtime() a rediscovery may connect
     private val pendingCccdWrites = ConcurrentHashMap<String, ArrayDeque<Pair<BluetoothGattCharacteristic, ByteArray>>>()
     private val subscribedNotifyChars = ConcurrentHashMap<String, MutableSet<UUID>>()
     private val rideOnRetried = ConcurrentHashMap<String, Boolean>()
-    private var leftPodWatchdogJob: Job? = null
+
+    private class PodWatchdog(val address: String, val job: Job)
+
+    @Volatile
+    private var leftPodWatchdog: PodWatchdog? = null
     private var tickerJob: Job? = null
     private var currentConfig = AppConfiguration()
     private var isScanning = false
@@ -97,15 +108,19 @@ class ZwiftBleController(
                 _discoveredAddresses.value = (_discoveredAddresses.value + address).takeLast(20)
             }
             if (activeGatts.containsKey(address)) return
+            // A pod that just disconnected gets time to finish its own link teardown before we connect again.
+            val notBefore = reconnectNotBeforeMs[address]
+            if (notBefore != null && SystemClock.elapsedRealtime() < notBefore) return
 
             // Single-controller modes connect at most one pod so any second controller stays free.
-            if (currentConfig.podAssignment.isSingleControllerMode && activeGatts.isNotEmpty()) {
+            if (currentConfig.podAssignment.isSingleControllerMode && hasLiveOrPendingClient()) {
                 return
             }
 
             val mfgData = result.scanRecord?.getManufacturerSpecificData(ZWIFT_MANUFACTURER_ID)
             val podType = if (mfgData != null && mfgData.isNotEmpty()) mfgData[0] else null
             val side = PodSelectionPolicy.sideFor(address, podType, currentConfig) ?: return
+            if (podType != null) podTypes[address] = podType else podTypes.remove(address)
             val isLeftPod = side == PodSelectionPolicy.Side.LEFT
             val podLabel = when (podType) {
                 DEVICE_ID_RIGHT_POD -> "RightPod(0x07)"
@@ -121,7 +136,7 @@ class ZwiftBleController(
                 LogCategory.BLE,
                 "Discovered Zwift controller: name=${device.name ?: "Zwift Click"}, mac=$address, pod=$podLabel, rssi=${result.rssi}dBm"
             )
-            connectToDevice(device, isLeftPod = isLeftPod)
+            connectToDevice(device, isLeftPod, podType)
         }
 
         override fun onScanFailed(errorCode: Int) {
@@ -175,6 +190,7 @@ class ZwiftBleController(
         )
         _connectionState.value = BleConnectionState.SCANNING
         isScanning = true
+        reconnectNotBeforeMs.clear()
         startTicker()
         scanner.startScan(filters, settings, scanCallback)
     }
@@ -196,17 +212,48 @@ class ZwiftBleController(
         }
     }
 
-    private fun connectToDevice(device: BluetoothDevice, isLeftPod: Boolean) {
-        _connectionState.value = BleConnectionState.CONNECTING
-        DiagnosticLogger.info(LogCategory.BLE, "Connecting GATT to ${device.address}...")
-        val callback = createGattCallback(device, isLeftPod)
-        val gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-        } else {
-            device.connectGatt(context, false, callback)
+    private fun hasLiveOrPendingClient(): Boolean = synchronized(gattLock) {
+        activeGatts.isNotEmpty() || pendingConnects.isNotEmpty()
+    }
+
+    /** True while [gatt] is the pod's registered client, or the connect attempt that is about to register it. */
+    private fun isLiveClient(address: String, attempt: Any, gatt: BluetoothGatt?): Boolean {
+        if (gatt == null) return false
+        synchronized(gattLock) {
+            return activeGatts[address] === gatt || (activeGatts[address] == null && pendingConnects[address] === attempt)
         }
-        if (gatt != null) {
-            activeGatts[device.address] = gatt
+    }
+
+    private fun connectToDevice(device: BluetoothDevice, isLeftPod: Boolean, podType: Byte?) {
+        val address = device.address
+        val attempt = Any()
+        synchronized(gattLock) {
+            if (activeGatts.containsKey(address) || pendingConnects.containsKey(address)) return
+            pendingConnects[address] = attempt
+        }
+        _connectionState.value = BleConnectionState.CONNECTING
+        DiagnosticLogger.info(LogCategory.BLE, "Connecting GATT to $address...")
+        val callback = createGattCallback(device, isLeftPod, podType, attempt)
+        val gatt = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
+            } else {
+                device.connectGatt(context, false, callback)
+            }
+        } catch (e: Exception) {
+            synchronized(gattLock) { pendingConnects.remove(address, attempt) }
+            throw e
+        }
+        synchronized(gattLock) {
+            // disconnect() may have run while connectGatt() was in flight; never keep an abandoned client.
+            if (pendingConnects.remove(address, attempt) && gatt != null) {
+                activeGatts[address] = gatt
+            } else {
+                gatt?.close()
+            }
+        }
+        if (gatt == null) {
+            DiagnosticLogger.warn(LogCategory.BLE, "connectGatt returned no client for $address; retrying on the next advertisement")
         }
     }
 
@@ -225,30 +272,32 @@ class ZwiftBleController(
         _connectionState.value = nextState
     }
 
-    private fun createGattCallback(device: BluetoothDevice, isLeftPod: Boolean) = object : BluetoothGattCallback() {
+    private fun createGattCallback(
+        device: BluetoothDevice,
+        isLeftPod: Boolean,
+        podType: Byte?,
+        attempt: Any
+    ) = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(gatt: BluetoothGatt?, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && gatt != null) {
+                if (!isLiveClient(device.address, attempt, gatt)) {
+                    // A client that disconnect() already abandoned must not revive the link.
+                    gatt.disconnect()
+                    gatt.close()
+                    return
+                }
                 DiagnosticLogger.info(LogCategory.BLE, "GATT connected to ${device.address}. Discovering services...")
                 _connectionState.value = BleConnectionState.HANDSHAKING
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 DiagnosticLogger.warn(LogCategory.BLE, "GATT disconnected from ${device.address} (status=$status)")
-                gatt?.close()
-                if (gatt != null && !activeGatts.remove(device.address, gatt)) return
-                connectedPods.remove(device.address)
-                podActiveMasks.remove(device.address)
-                pendingCccdWrites.remove(device.address)
-                subscribedNotifyChars.remove(device.address)
-                rideOnRetried.remove(device.address)
-                val remainingMask = podActiveMasks.values.fold(0) { acc, mask -> acc or mask }
-                gestureEngine.clearDisconnectedButtons(remainingMask)
-                updatePressedButtonsFlow(remainingMask)
-                updateConnectionState()
+                onPodLinkClosed(device.address, gatt)
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
-            if (status != BluetoothGatt.GATT_SUCCESS || gatt == null) {
+            if (gatt == null || !isLiveClient(device.address, attempt, gatt)) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
                 _connectionState.value = BleConnectionState.ERROR
                 return
             }
@@ -300,7 +349,7 @@ class ZwiftBleController(
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt?, descriptor: BluetoothGattDescriptor?, status: Int) {
-            if (gatt == null) return
+            if (gatt == null || !isLiveClient(device.address, attempt, gatt)) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 DiagnosticLogger.warn(
                     LogCategory.BLE,
@@ -314,6 +363,7 @@ class ZwiftBleController(
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?, status: Int) {
+            if (!isLiveClient(device.address, attempt, gatt)) return
             if (characteristic?.uuid != CONTROL_POINT_CHAR_UUID) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 connectedPods[device.address] = isLeftPod
@@ -321,7 +371,7 @@ class ZwiftBleController(
                 else _lastRightMac.value = device.address
                 DiagnosticLogger.info(LogCategory.BLE, "'RideOn' handshake complete on ${device.address}")
                 updateConnectionState()
-                if (isLeftPod && currentConfig.leftPodAutoReconnectSec > 0 && gatt != null) {
+                if (PodKeepAlivePolicy.manages(podType)) {
                     scheduleLeftPodWatchdog(device)
                 }
             } else if (gatt != null && rideOnRetried[device.address] != true) {
@@ -340,12 +390,14 @@ class ZwiftBleController(
         }
 
         override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            if (!isLiveClient(device.address, attempt, gatt)) return
             handleMeasurementNotification(device.address, isLeftPod, characteristic.uuid, value)
         }
 
         @Suppress("OVERRIDE_DEPRECATION")
         @Deprecated("Deprecated in API 33")
         override fun onCharacteristicChanged(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?) {
+            if (!isLiveClient(device.address, attempt, gatt)) return
             if (characteristic != null) {
                 @Suppress("DEPRECATION")
                 val value = characteristic.value ?: return
@@ -383,6 +435,7 @@ class ZwiftBleController(
 
     private fun handleMeasurementNotification(address: String, isLeftPod: Boolean, charUuid: UUID, value: ByteArray) {
         if (value.isEmpty()) return
+        lastPacketAtMs[address] = SystemClock.elapsedRealtime()
         if (charUuid == COMMAND_RESPONSE_CHAR_UUID) {
             val ascii = String(value, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E]"), ".")
             val hex = value.joinToString(" ") { "%02X".format(it) }
@@ -479,38 +532,108 @@ class ZwiftBleController(
         }
     }
 
+    /**
+     * Never interrupts a working 4-Arrow session. The pod is only re-established once it has stopped
+     * sending anything, and the running scanner then reconnects it exactly like a fresh discovery.
+     */
     private fun scheduleLeftPodWatchdog(leftDevice: BluetoothDevice) {
-        leftPodWatchdogJob?.cancel()
-        leftPodWatchdogJob = scope.launch {
-            delay(currentConfig.leftPodAutoReconnectSec * 1000L)
-            val existing = activeGatts.remove(leftDevice.address)
-            connectedPods.remove(leftDevice.address)
-            podActiveMasks.remove(leftDevice.address)
-            existing?.disconnect()
-            existing?.close()
-            delay(150L)
-            connectToDevice(leftDevice, isLeftPod = true)
+        leftPodWatchdog?.job?.cancel()
+        val address = leftDevice.address
+        val thresholdMs = PodKeepAlivePolicy.silenceThresholdMs(currentConfig.leftPodAutoReconnectSec)
+        lastPacketAtMs[address] = SystemClock.elapsedRealtime()
+        if (thresholdMs <= 0L) {
+            leftPodWatchdog = null
+            DiagnosticLogger.info(LogCategory.BLE, "4-Arrow pod $address keep-alive check is off")
+            return
+        }
+        DiagnosticLogger.info(
+            LogCategory.BLE,
+            "4-Arrow pod $address is only re-established if it falls silent for ${thresholdMs / 1000L}s"
+        )
+        leftPodWatchdog = PodWatchdog(
+            address,
+            scope.launch {
+                while (isActive) {
+                    val lastPacketAt = lastPacketAtMs[address] ?: return@launch
+                    val now = SystemClock.elapsedRealtime()
+                    if (!PodKeepAlivePolicy.isSilent(thresholdMs, lastPacketAt, now)) {
+                        delay(thresholdMs - (now - lastPacketAt))
+                        continue
+                    }
+                    val gatt = activeGatts[address] ?: return@launch
+                    DiagnosticLogger.warn(
+                        LogCategory.BLE,
+                        "4-Arrow pod $address has been silent for ${thresholdMs / 1000L}s; re-establishing its session"
+                    )
+                    forceDisconnect(address, gatt)
+                    return@launch
+                }
+            }
+        )
+    }
+
+    private fun forceDisconnect(address: String, gatt: BluetoothGatt) {
+        gatt.disconnect()
+        // onConnectionStateChange(STATE_DISCONNECTED) finishes the cleanup; cover a stack that never reports it.
+        scope.launch {
+            delay(PodKeepAlivePolicy.DISCONNECT_CALLBACK_TIMEOUT_MS)
+            if (activeGatts[address] === gatt) {
+                DiagnosticLogger.warn(LogCategory.BLE, "No disconnect callback for $address; closing its GATT client")
+                onPodLinkClosed(address, gatt)
+            }
         }
     }
 
+    private fun onPodLinkClosed(address: String, gatt: BluetoothGatt?) {
+        gatt?.close()
+        if (gatt != null && !activeGatts.remove(address, gatt)) return
+        if (leftPodWatchdog?.address == address) {
+            leftPodWatchdog?.job?.cancel()
+            leftPodWatchdog = null
+        }
+        connectedPods.remove(address)
+        podActiveMasks.remove(address)
+        pendingCccdWrites.remove(address)
+        subscribedNotifyChars.remove(address)
+        rideOnRetried.remove(address)
+        lastPacketAtMs.remove(address)
+        if (PodKeepAlivePolicy.manages(podTypes[address])) {
+            // Reconnecting within a few ms of the drop leaves the 4-Arrow pod handshake-able but mute.
+            reconnectNotBeforeMs[address] = SystemClock.elapsedRealtime() + PodKeepAlivePolicy.RECONNECT_SETTLE_MS
+        }
+        val remainingMask = podActiveMasks.values.fold(0) { acc, mask -> acc or mask }
+        gestureEngine.clearDisconnectedButtons(remainingMask)
+        updatePressedButtonsFlow(remainingMask)
+        updateConnectionState()
+    }
+
     override fun disconnect() {
-        leftPodWatchdogJob?.cancel()
+        leftPodWatchdog?.job?.cancel()
+        leftPodWatchdog = null
         tickerJob?.cancel()
         tickerJob = null
         if (isScanning && bluetoothAdapter?.isEnabled == true) {
             bluetoothAdapter.bluetoothLeScanner?.stopScan(scanCallback)
             isScanning = false
         }
-        activeGatts.values.forEach {
+        val clients = synchronized(gattLock) {
+            val live = activeGatts.values.toList()
+            activeGatts.clear()
+            pendingConnects.clear()
+            live
+        }
+        clients.forEach {
             it.disconnect()
             it.close()
         }
-        activeGatts.clear()
         connectedPods.clear()
         podActiveMasks.clear()
         pendingCccdWrites.clear()
         subscribedNotifyChars.clear()
         rideOnRetried.clear()
+        lastPacketAtMs.clear()
+        reconnectNotBeforeMs.clear()
+        podTypes.clear()
         _pressedButtons.value = emptySet()
         gestureEngine.reset()
         _connectionState.value = BleConnectionState.DISCONNECTED
