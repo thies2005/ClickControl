@@ -74,8 +74,8 @@ class AnkiWebAccessibilityBridge {
         action: AnkiAction,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        if (action == AnkiAction.UNDO) {
-            DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb does not support Undo")
+        if (action == AnkiAction.UNDO || action == AnkiAction.BURY) {
+            DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb does not support ${action.displayName}")
             return false
         }
 
@@ -129,7 +129,7 @@ class AnkiWebAccessibilityBridge {
         if (root.isPassword || !containsAnkiWebMarker(root)) return false
 
         return when (action) {
-            AnkiAction.UNDO -> false
+            AnkiAction.UNDO, AnkiAction.BURY -> false
             AnkiAction.FLIP_CARD -> {
                 val flipped = clickMatchingButton(root, SHOW_ANSWER_LABELS, action)
                 if (flipped) lastFlipTimestampMs = nowMs

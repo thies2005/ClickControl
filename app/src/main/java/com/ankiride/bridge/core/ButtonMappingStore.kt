@@ -18,6 +18,8 @@ object ButtonMappingStore {
     private const val KEY_UBUNTU_PORT = "ubuntu_ankiconnect_port"
     private const val KEY_OPENBIKE_PORT = "open_bike_server_port"
     private const val KEY_TOUCH_FALLBACK = "touch_fallback"
+    private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
 
     internal fun podSettingsFrom(settings: Map<String, *>): Triple<PodAssignment, String?, String?> {
         val assignment = PodAssignment.fromStoredName(settings[KEY_ASSIGNMENT] as? String)
@@ -52,7 +54,11 @@ object ButtonMappingStore {
             ubuntuAnkiConnectHost = prefs.getString(KEY_UBUNTU_HOST, "192.168.1.100") ?: "192.168.1.100",
             ubuntuAnkiConnectPort = prefs.getInt(KEY_UBUNTU_PORT, 8765),
             openBikeServerPort = prefs.getInt(KEY_OPENBIKE_PORT, 21587),
-            useMyShiftTouchFallbackWhenNoClient = prefs.getBoolean(KEY_TOUCH_FALLBACK, false)
+            useMyShiftTouchFallbackWhenNoClient = prefs.getBoolean(KEY_TOUCH_FALLBACK, false),
+            themeMode = prefs.getString(KEY_THEME_MODE, null)
+                ?.let { raw -> AppThemeMode.entries.firstOrNull { it.name == raw } }
+                ?: AppThemeMode.SYSTEM,
+            dynamicColorEnabled = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
         )
         val saved = PresetStore.deserialize(prefs.getString("named_presets_v1", null))
         if (saved != null) {
@@ -83,6 +89,8 @@ object ButtonMappingStore {
             .putInt(KEY_UBUNTU_PORT, config.ubuntuAnkiConnectPort)
             .putInt(KEY_OPENBIKE_PORT, config.openBikeServerPort)
             .putBoolean(KEY_TOUCH_FALLBACK, config.useMyShiftTouchFallbackWhenNoClient)
+            .putString(KEY_THEME_MODE, config.themeMode.name)
+            .putBoolean(KEY_DYNAMIC_COLOR, config.dynamicColorEnabled)
             .remove("operating_mode")
             .remove("right_pod_only")
             .remove("use_z_for_shift_down")

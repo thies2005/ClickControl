@@ -19,6 +19,7 @@ class AnkiConnectClient {
         const val MAX_RESPONSE_CHARS = 8192
         private val RESULT_FALSE = Regex("\"result\"\\s*:\\s*false\\b")
         private val ERROR_NULL = Regex("\"error\"\\s*:\\s*null\\b")
+        private val CARD_ID_REGEX = Regex("\"cardId\"\\s*:\\s*(\\d+)")
     }
 
     @Volatile
@@ -60,6 +61,21 @@ class AnkiConnectClient {
                     DiagnosticLogger.info(LogCategory.ANKI, "AnkiConnect ($cleanHost:$port): Undid last card (guiUndo)")
                 }
                 ok
+            }
+            AnkiAction.BURY -> {
+                val cardResp = sendJsonRpcRaw(cleanHost, port, """{"action":"guiCurrentCard","version":6}""")
+                val cardId = cardResp?.let { CARD_ID_REGEX.find(it)?.groupValues?.getOrNull(1) }
+                if (cardId == null) {
+                    DiagnosticLogger.warn(LogCategory.ANKI, "AnkiConnect ($cleanHost:$port): no active review card to bury")
+                    false
+                } else {
+                    val ok = sendJsonRpc(cleanHost, port, """{"action":"bury","version":6,"params":{"cards":[$cardId]}}""")
+                    if (ok) {
+                        isAnswerVisible = false
+                        DiagnosticLogger.info(LogCategory.ANKI, "AnkiConnect ($cleanHost:$port): Buried card $cardId")
+                    }
+                    ok
+                }
             }
             AnkiAction.FLIP_OR_AGAIN -> flipOrAnswerEase(cleanHost, port, ease = 1, label = "Again(1)", nowMs = nowMs)
             AnkiAction.FLIP_OR_HARD -> flipOrAnswerEase(cleanHost, port, ease = 2, label = "Hard(2)", nowMs = nowMs)

@@ -35,5 +35,10 @@ class PodSelectionPolicyTest {
 
         val bothPods = AppConfiguration(podAssignment = PodAssignment.BOTH_CONTROLLERS)
         assertEquals(PodSelectionPolicy.Side.LEFT, PodSelectionPolicy.sideFor("02:00:00:00:00:01", 0x0B, bothPods))
+        assertEquals(PodSelectionPolicy.Side.RIGHT, PodSelectionPolicy.sideFor("02:00:00:00:00:02", 0x0A, bothPods))
+
+        val rightOnly = AppConfiguration(podAssignment = PodAssignment.RIGHT_CONTROLLER_ONLY)
+        assertEquals(PodSelectionPolicy.Side.RIGHT, PodSelectionPolicy.sideFor("02:00:00:00:00:02", 0x0A, rightOnly))
+        assertNull(PodSelectionPolicy.sideFor("02:00:00:00:00:01", 0x0B, rightOnly))
     }
 }

@@ -39,6 +39,7 @@ class ZwiftBleController(
         const val DEVICE_ID_RIGHT_POD: Byte = 0x07
         const val DEVICE_ID_LEFT_POD: Byte = 0x08
         const val DEVICE_ID_CLICK: Byte = 0x09
+        const val DEVICE_ID_CLICK_V2_RIGHT: Byte = 0x0A
         const val DEVICE_ID_RIDE_LEFT: Byte = 0x0B
 
         val RIDE_ON_HANDSHAKE = byteArrayOf(0x52, 0x69, 0x64, 0x65, 0x4F, 0x6E) // "RideOn"
@@ -51,6 +52,9 @@ class ZwiftBleController(
 
         private val _lastLeftMac = MutableStateFlow<String?>(null)
         val lastLeftMac: StateFlow<String?> = _lastLeftMac.asStateFlow()
+
+        private val _pressedButtons = MutableStateFlow<Set<ClickButton>>(emptySet())
+        val pressedButtons: StateFlow<Set<ClickButton>> = _pressedButtons.asStateFlow()
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -77,6 +81,9 @@ class ZwiftBleController(
     private val connectedPods = ConcurrentHashMap<String, Boolean>() // address -> isLeftPod
     private val podActiveMasks = ConcurrentHashMap<String, Int>() // address -> last activeMask
     private val lastLoggedPayloadHex = ConcurrentHashMap<String, String>()
+    private val pendingCccdWrites = ConcurrentHashMap<String, ArrayDeque<Pair<BluetoothGattCharacteristic, ByteArray>>>()
+    private val subscribedNotifyChars = ConcurrentHashMap<String, MutableSet<UUID>>()
+    private val rideOnRetried = ConcurrentHashMap<String, Boolean>()
     private var leftPodWatchdogJob: Job? = null
     private var tickerJob: Job? = null
     private var currentConfig = AppConfiguration()
@@ -104,6 +111,7 @@ class ZwiftBleController(
                 DEVICE_ID_RIGHT_POD -> "RightPod(0x07)"
                 DEVICE_ID_LEFT_POD -> "LeftPod(0x08)"
                 DEVICE_ID_CLICK -> "Click(0x09)"
+                DEVICE_ID_CLICK_V2_RIGHT -> "ClickV2Right(0x0A)"
                 DEVICE_ID_RIDE_LEFT -> "Click4Way(0x0B)"
                 null -> "ZwiftPod"
                 else -> "Pod(0x%02X)".format(podType)
@@ -229,7 +237,12 @@ class ZwiftBleController(
                 if (gatt != null && !activeGatts.remove(device.address, gatt)) return
                 connectedPods.remove(device.address)
                 podActiveMasks.remove(device.address)
-                gestureEngine.clearDisconnectedButtons(podActiveMasks.values.fold(0) { acc, mask -> acc or mask })
+                pendingCccdWrites.remove(device.address)
+                subscribedNotifyChars.remove(device.address)
+                rideOnRetried.remove(device.address)
+                val remainingMask = podActiveMasks.values.fold(0) { acc, mask -> acc or mask }
+                gestureEngine.clearDisconnectedButtons(remainingMask)
+                updatePressedButtonsFlow(remainingMask)
                 updateConnectionState()
             }
         }
@@ -242,38 +255,87 @@ class ZwiftBleController(
             val service = gatt.getService(ZWIFT_FC82_SERVICE_UUID)
                 ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
                 ?: run {
+                    DiagnosticLogger.error(LogCategory.BLE, "Zwift GATT service missing on ${device.address}")
                     _connectionState.value = BleConnectionState.ERROR
                     return
                 }
 
-            val notifyChar = service.getCharacteristic(MEASUREMENT_CHAR_UUID) ?: return
-            gatt.setCharacteristicNotification(notifyChar, true)
-            val cccd = notifyChar.getDescriptor(CCCD_UUID)
-            if (cccd != null) {
-                writeDescriptorCompat(gatt, cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            } else {
-                writeRideOnHandshake(gatt, service)
+            val queue = ArrayDeque<Pair<BluetoothGattCharacteristic, ByteArray>>()
+            val notifyUuids = ConcurrentHashMap.newKeySet<UUID>()
+
+            service.getCharacteristic(MEASUREMENT_CHAR_UUID)?.let { ch ->
+                queue.add(ch to BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                notifyUuids.add(ch.uuid)
             }
+
+            // Click v2 (0x0A/0x0B) uses indications on COMMAND_RESPONSE_CHAR_UUID (00000004) for the RideOn ack.
+            service.getCharacteristic(COMMAND_RESPONSE_CHAR_UUID)?.let { ch ->
+                val enableVal = when {
+                    (ch.properties and BluetoothGattCharacteristic.PROPERTY_INDICATE) != 0 ->
+                        BluetoothGattDescriptor.ENABLE_INDICATION_VALUE
+                    (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0 ->
+                        BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+                    else -> null
+                }
+                if (enableVal != null) {
+                    queue.add(ch to enableVal)
+                }
+            }
+
+            // Subscribe to any additional notify characteristics in the Zwift service.
+            service.characteristics.forEach { ch ->
+                if (ch.uuid != MEASUREMENT_CHAR_UUID &&
+                    ch.uuid != COMMAND_RESPONSE_CHAR_UUID &&
+                    (ch.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY) != 0
+                ) {
+                    queue.add(ch to BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
+                    notifyUuids.add(ch.uuid)
+                }
+            }
+
+            subscribedNotifyChars[device.address] = notifyUuids
+            pendingCccdWrites[device.address] = queue
+            rideOnRetried[device.address] = false
+            processNextCccdOrHandshake(gatt, service, device.address)
         }
 
         override fun onDescriptorWrite(gatt: BluetoothGatt?, descriptor: BluetoothGattDescriptor?, status: Int) {
             if (gatt == null) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                DiagnosticLogger.warn(
+                    LogCategory.BLE,
+                    "CCCD write failed (status=$status) for ${descriptor?.characteristic?.uuid} on ${device.address}"
+                )
+            }
             val service = gatt.getService(ZWIFT_FC82_SERVICE_UUID)
                 ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
                 ?: return
-            writeRideOnHandshake(gatt, service)
+            processNextCccdOrHandshake(gatt, service, device.address)
         }
 
         override fun onCharacteristicWrite(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?, status: Int) {
-            if (characteristic?.uuid == CONTROL_POINT_CHAR_UUID && status == BluetoothGatt.GATT_SUCCESS) {
+            if (characteristic?.uuid != CONTROL_POINT_CHAR_UUID) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
                 connectedPods[device.address] = isLeftPod
                 if (isLeftPod) _lastLeftMac.value = device.address
                 else _lastRightMac.value = device.address
                 DiagnosticLogger.info(LogCategory.BLE, "'RideOn' handshake complete on ${device.address}")
                 updateConnectionState()
-                if (isLeftPod && currentConfig.podAssignment == PodAssignment.BOTH_CONTROLLERS && gatt != null) {
+                if (isLeftPod && currentConfig.leftPodAutoReconnectSec > 0 && gatt != null) {
                     scheduleLeftPodWatchdog(device)
                 }
+            } else if (gatt != null && rideOnRetried[device.address] != true) {
+                rideOnRetried[device.address] = true
+                val service = gatt.getService(ZWIFT_FC82_SERVICE_UUID)
+                    ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
+                    ?: return
+                DiagnosticLogger.warn(
+                    LogCategory.BLE,
+                    "'RideOn' write failed (status=$status) on ${device.address}; retrying with alternate write type"
+                )
+                writeRideOnHandshake(gatt, service, preferNoResponse = true)
+            } else {
+                DiagnosticLogger.error(LogCategory.BLE, "'RideOn' handshake failed (status=$status) on ${device.address}")
             }
         }
 
@@ -292,8 +354,44 @@ class ZwiftBleController(
         }
     }
 
+    private fun processNextCccdOrHandshake(gatt: BluetoothGatt, service: BluetoothGattService, address: String) {
+        val queue = pendingCccdWrites[address]
+        while (queue != null && queue.isNotEmpty()) {
+            val (char, value) = queue.removeFirst()
+            gatt.setCharacteristicNotification(char, true)
+            val cccd = char.getDescriptor(CCCD_UUID)
+            if (cccd != null) {
+                val modeLabel = if (value.contentEquals(BluetoothGattDescriptor.ENABLE_INDICATION_VALUE)) "indications" else "notifications"
+                DiagnosticLogger.info(LogCategory.BLE, "Enabling $modeLabel on ${char.uuid} ($address)")
+                writeDescriptorCompat(gatt, cccd, value)
+                return
+            }
+        }
+        pendingCccdWrites.remove(address)
+        writeRideOnHandshake(gatt, service)
+    }
+
+    private fun updatePressedButtonsFlow(combinedMask: Int) {
+        val active = ClickButton.entries
+            .filter { (combinedMask and it.bitmask) != 0 }
+            .map { it.canonicalButton }
+            .toSet()
+        if (_pressedButtons.value != active) {
+            _pressedButtons.value = active
+        }
+    }
+
     private fun handleMeasurementNotification(address: String, isLeftPod: Boolean, charUuid: UUID, value: ByteArray) {
-        if (charUuid != MEASUREMENT_CHAR_UUID || value.isEmpty()) return
+        if (value.isEmpty()) return
+        if (charUuid == COMMAND_RESPONSE_CHAR_UUID) {
+            val ascii = String(value, Charsets.UTF_8).replace(Regex("[^\\x20-\\x7E]"), ".")
+            val hex = value.joinToString(" ") { "%02X".format(it) }
+            DiagnosticLogger.info(LogCategory.BLE, "Command response on $address: '$ascii' [$hex]")
+            return
+        }
+        val allowedChars = subscribedNotifyChars[address]
+        if (charUuid != MEASUREMENT_CHAR_UUID && (allowedChars == null || charUuid !in allowedChars)) return
+
         val msgId = value[0]
         // Ignore periodic idle keep-alive heartbeats (0x15, 0x19)
         if (msgId == 0x15.toByte() || msgId == 0x19.toByte()) return
@@ -316,6 +414,13 @@ class ZwiftBleController(
             return
         }
 
+        if (parsedMask != 0 && mask == 0) {
+            DiagnosticLogger.warn(
+                LogCategory.PACKET,
+                "0x23 packet from $address filtered out by ${currentConfig.podAssignment.name} (side=${if (isLeftPod) "LEFT" else "RIGHT"}, rawMask=0x${"%05X".format(parsedMask)})"
+            )
+        }
+
         val prevMask = podActiveMasks.put(address, mask) ?: 0
         if (mask != 0 || prevMask != 0 || lastLoggedPayloadHex.put(address, hex) != hex) {
             if (mask != 0) {
@@ -329,6 +434,7 @@ class ZwiftBleController(
 
         // Combine active button masks across connected pods so mirrored pods don't cancel or double-trigger
         val combinedMask = podActiveMasks.values.fold(0) { acc, m -> acc or m }
+        updatePressedButtonsFlow(combinedMask)
         val combinedMap = EnumMap<ClickButton, Boolean>(ClickButton::class.java)
         ClickButton.entries.forEach { button ->
             combinedMap[button] = (combinedMask and button.bitmask) != 0
@@ -336,14 +442,18 @@ class ZwiftBleController(
         gestureEngine.processButtonStates(combinedMap)
     }
 
-    private fun writeRideOnHandshake(gatt: BluetoothGatt, service: BluetoothGattService) {
+    private fun writeRideOnHandshake(
+        gatt: BluetoothGatt,
+        service: BluetoothGattService,
+        preferNoResponse: Boolean = false
+    ) {
         val controlChar = service.getCharacteristic(CONTROL_POINT_CHAR_UUID) ?: return
-        val writeType = if ((controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0 &&
-            (controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) == 0
-        ) {
-            BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
-        } else {
-            BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        val supportsWrite = (controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
+        val supportsNoResp = (controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
+        val writeType = when {
+            preferNoResponse && supportsNoResp -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            supportsNoResp && !supportsWrite -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+            else -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -398,6 +508,10 @@ class ZwiftBleController(
         activeGatts.clear()
         connectedPods.clear()
         podActiveMasks.clear()
+        pendingCccdWrites.clear()
+        subscribedNotifyChars.clear()
+        rideOnRetried.clear()
+        _pressedButtons.value = emptySet()
         gestureEngine.reset()
         _connectionState.value = BleConnectionState.DISCONNECTED
     }

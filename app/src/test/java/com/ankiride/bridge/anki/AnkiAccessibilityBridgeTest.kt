@@ -23,12 +23,15 @@ class AnkiAccessibilityBridgeTest {
         assertEquals(350L, AnkiAccessibilityBridge.FLIP_TO_GRADE_GUARD_MS)
         assertTrue(AnkiAccessibilityBridge.SHOW_ANSWER_IDS.contains("com.ichi2.anki:id/show_answer"))
         assertTrue(AnkiAccessibilityBridge.SHOW_ANSWER_IDS.contains("com.ichi2.anki:id/flashcard_layout_flip"))
-        assertTrue(AnkiAccessibilityBridge.SHOW_ANSWER_IDS.contains("com.ichi2.anki:id/answer_options_layout"))
+        assertFalse(AnkiAccessibilityBridge.SHOW_ANSWER_IDS.contains("com.ichi2.anki:id/answer_options_layout"))
         assertTrue(AnkiAccessibilityBridge.EASE_1_IDS.contains("com.ichi2.anki:id/again_button"))
         assertTrue(AnkiAccessibilityBridge.EASE_2_IDS.contains("com.ichi2.anki:id/hard_button"))
         assertTrue(AnkiAccessibilityBridge.EASE_3_IDS.contains("com.ichi2.anki:id/good_button"))
         assertTrue(AnkiAccessibilityBridge.EASE_4_IDS.contains("com.ichi2.anki:id/easy_button"))
         assertTrue(AnkiAccessibilityBridge.UNDO_IDS.contains("com.ichi2.anki:id/action_undo"))
+        assertTrue(AnkiAccessibilityBridge.BURY_IDS.contains("com.ichi2.anki:id/action_bury"))
+        assertTrue(AnkiAccessibilityBridge.SHOW_ANSWER_TEXTS.contains("Antwort anzeigen"))
+        assertTrue(AnkiAccessibilityBridge.BURY_TEXTS.contains("Zurückstellen"))
     }
 
     @Test

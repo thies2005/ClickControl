@@ -19,13 +19,25 @@ class AnkiAccessibilityBridge {
         val SHOW_ANSWER_IDS = listOf(
             "com.ichi2.anki:id/show_answer",
             "com.ichi2.anki:id/flashcard_layout_flip",
-            "com.ichi2.anki:id/answer_options_layout"
+            "com.ichi2.anki:id/flip_card"
         )
         val EASE_1_IDS = listOf("com.ichi2.anki:id/again_button", "com.ichi2.anki:id/flashcard_layout_ease1")
         val EASE_2_IDS = listOf("com.ichi2.anki:id/hard_button", "com.ichi2.anki:id/flashcard_layout_ease2")
         val EASE_3_IDS = listOf("com.ichi2.anki:id/good_button", "com.ichi2.anki:id/flashcard_layout_ease3")
         val EASE_4_IDS = listOf("com.ichi2.anki:id/easy_button", "com.ichi2.anki:id/flashcard_layout_ease4")
         val UNDO_IDS = listOf("com.ichi2.anki:id/action_undo")
+        val BURY_IDS = listOf("com.ichi2.anki:id/action_bury", "com.ichi2.anki:id/action_bury_card")
+
+        val SHOW_ANSWER_TEXTS = listOf("Show answer", "Show Answer", "Antwort anzeigen")
+        val EASE_1_TEXTS = listOf("Again", "Nochmal")
+        val EASE_2_TEXTS = listOf("Hard", "Schwer", "Again", "Nochmal")
+        val EASE_3_TEXTS = listOf("Good", "Gut")
+        val EASE_4_TEXTS = listOf("Easy", "Einfach", "Good", "Gut")
+        val UNDO_TEXTS = listOf("Undo", "Rückgängig")
+        val BURY_TEXTS = listOf("Bury card", "Bury", "Karte zurückstellen", "Zurückstellen")
+
+        private fun isAnkiPackage(pkg: String?): Boolean =
+            pkg != null && (pkg == ANKI_PACKAGE || pkg.startsWith("$ANKI_PACKAGE."))
 
         fun dumpInteractiveWindowsToLog(service: AccessibilityService?) {
             if (service == null) {
@@ -51,11 +63,14 @@ class AnkiAccessibilityBridge {
     var lastFlipTimestampMs: Long = 0L
 
     fun performAnkiAction(service: AccessibilityService, action: AnkiAction, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val ankiWindow: AccessibilityWindowInfo? = service.windows
-            ?.firstOrNull { it.root?.packageName?.toString() == ANKI_PACKAGE }
+        val ankiWindows = service.windows
+            ?.filter { isAnkiPackage(it.root?.packageName?.toString()) }
+            .orEmpty()
+        val ankiWindow: AccessibilityWindowInfo? = ankiWindows.firstOrNull { it.isActive || it.isFocused }
+            ?: ankiWindows.firstOrNull()
 
         val ankiRoot: AccessibilityNodeInfo? = ankiWindow?.root
-            ?: service.rootInActiveWindow?.takeIf { it.packageName?.toString() == ANKI_PACKAGE }
+            ?: service.rootInActiveWindow?.takeIf { isAnkiPackage(it.packageName?.toString()) }
 
         if (ankiRoot == null && ankiWindow == null) {
             DiagnosticLogger.warn(LogCategory.ANKI, "Cannot dispatch $action: com.ichi2.anki window not visible on screen")
@@ -68,7 +83,7 @@ class AnkiAccessibilityBridge {
         }
 
         // Layer 3 Fallback: Window-relative geometric tap on AnkiDroid's bottom answer bar
-        if (ankiWindow != null && action != AnkiAction.UNDO) {
+        if (ankiWindow != null && action != AnkiAction.UNDO && action != AnkiAction.BURY) {
             if ((nowMs - lastFlipTimestampMs) < FLIP_TO_GRADE_GUARD_MS) {
                 DiagnosticLogger.warn(LogCategory.ANKI, "Bounce Guard (350ms) blocked Layer 3 tap for $action")
                 return false
@@ -92,20 +107,21 @@ class AnkiAccessibilityBridge {
         action: AnkiAction,
         nowMs: Long = System.currentTimeMillis()
     ): Boolean {
-        if (root == null || root.packageName?.toString() != ANKI_PACKAGE) return false
+        if (root == null || !isAnkiPackage(root.packageName?.toString())) return false
         if (root.isPassword) return false
 
         return when (action) {
             AnkiAction.FLIP_CARD -> {
-                val flipped = clickByIdsOrText(root, SHOW_ANSWER_IDS, listOf("Show answer", "Show Answer"), action)
+                val flipped = clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, action)
                 if (flipped) lastFlipTimestampMs = nowMs
                 flipped
             }
-            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, EASE_1_IDS, listOf("Again"), action, nowMs)
-            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, EASE_2_IDS, listOf("Hard", "Again"), action, nowMs)
-            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, EASE_3_IDS, listOf("Good"), action, nowMs)
-            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASE_4_IDS, listOf("Easy", "Good"), action, nowMs)
-            AnkiAction.UNDO -> clickByIdsOrText(root, UNDO_IDS, listOf("Undo"), action)
+            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, EASE_1_IDS, EASE_1_TEXTS, action, nowMs)
+            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, EASE_2_IDS, EASE_2_TEXTS, action, nowMs)
+            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, EASE_3_IDS, EASE_3_TEXTS, action, nowMs)
+            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASE_4_IDS, EASE_4_TEXTS, action, nowMs)
+            AnkiAction.UNDO -> clickByIdsOrText(root, UNDO_IDS, UNDO_TEXTS, action)
+            AnkiAction.BURY -> clickByIdsOrText(root, BURY_IDS, BURY_TEXTS, action)
         }
     }
 
@@ -116,7 +132,7 @@ class AnkiAccessibilityBridge {
         action: AnkiAction,
         nowMs: Long
     ): Boolean {
-        if (clickByIdsOrText(root, SHOW_ANSWER_IDS, listOf("Show answer", "Show Answer"), AnkiAction.FLIP_CARD)) {
+        if (clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, AnkiAction.FLIP_CARD)) {
             lastFlipTimestampMs = nowMs
             DiagnosticLogger.info(LogCategory.ANKI, "Flipped card via Show Answer (armed 350ms bounce guard)")
             return true
@@ -180,7 +196,7 @@ class AnkiAccessibilityBridge {
             AnkiAction.FLIP_OR_HARD -> 0.375f
             AnkiAction.FLIP_OR_GOOD, AnkiAction.FLIP_CARD -> 0.625f
             AnkiAction.FLIP_OR_EASY -> 0.875f
-            AnkiAction.UNDO -> return false
+            AnkiAction.UNDO, AnkiAction.BURY -> return false
         }
         val tapX = windowBounds.left + (windowBounds.width() * colNormX)
         val tapY = windowBounds.top + (windowBounds.height() * 0.93f)

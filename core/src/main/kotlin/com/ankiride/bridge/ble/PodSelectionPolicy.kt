@@ -32,7 +32,7 @@ object PodSelectionPolicy {
             PodAssignment.RIGHT_CONTROLLER_ONLY -> {
                 when {
                     address.equals(rightPin, true) -> Side.RIGHT
-                    rightPin == null && podType == 0x07.toByte() -> Side.RIGHT
+                    rightPin == null && (podType == 0x07.toByte() || podType == 0x0A.toByte()) -> Side.RIGHT
                     else -> null
                 }
             }
@@ -41,7 +41,7 @@ object PodSelectionPolicy {
                 val side = when {
                     address.equals(rightPin, true) -> Side.RIGHT
                     address.equals(leftPin, true) -> Side.LEFT
-                    podType == 0x07.toByte() -> Side.RIGHT
+                    podType == 0x07.toByte() || podType == 0x0A.toByte() -> Side.RIGHT
                     podType == 0x08.toByte() || podType == 0x0B.toByte() -> Side.LEFT
                     else -> return null
                 }

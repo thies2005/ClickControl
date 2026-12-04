@@ -229,23 +229,32 @@ object PresetStore {
             }
 
             PresetTemplate.ANKI_LOCAL, PresetTemplate.ANKI_WEB -> {
-                val includeUndo = template == PresetTemplate.ANKI_LOCAL
+                val includeLocalExtras = template == PresetTemplate.ANKI_LOCAL
+                // Right controller (Y / Z / A / B / +)
                 setAction(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
                 setAction(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_HARD)
                 setAction(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
                 setAction(ClickButton.A, PressType.LONG_PRESS, MappedTargetAction.ANKI_FLIP_OR_EASY)
                 setAction(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
                 setAction(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
-                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
-                setAction(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
-                setAction(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
-                if (includeUndo) {
+                // Left 4-way arrow controller (^ / < / v / > / -)
+                setAction(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
+                setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
+                setAction(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_HARD)
+                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_EASY)
+                setAction(ClickButton.RIGHT, PressType.LONG_PRESS, MappedTargetAction.ANKI_FLIP_ONLY)
+                if (includeLocalExtras) {
                     setAction(ClickButton.Y, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
                     setAction(ClickButton.Z, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
                     setAction(ClickButton.B, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
                     setAction(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.UP, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.LEFT, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.DOWN, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
                     setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS, MappedTargetAction.ANKI_BURY)
+                } else {
+                    setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
                 }
                 if (template == PresetTemplate.ANKI_WEB) AnkiTarget.ANKIWEB else capabilities.defaultAnkiTarget
             }

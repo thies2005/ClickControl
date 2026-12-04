@@ -38,6 +38,10 @@ class AnkiWebKeyboardBridge(
                 DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb does not provide a keyboard Undo shortcut")
                 false
             }
+            AnkiAction.BURY -> {
+                DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb does not provide a keyboard Bury shortcut")
+                false
+            }
             AnkiAction.FLIP_OR_AGAIN -> flipOrGrade(PortableKey.DIGIT_1, "Again (1)", nowMs)
             AnkiAction.FLIP_OR_HARD -> flipOrGrade(PortableKey.DIGIT_2, "Hard (2)", nowMs)
             AnkiAction.FLIP_OR_GOOD -> flipOrGrade(PortableKey.DIGIT_3, "Good (3)", nowMs)

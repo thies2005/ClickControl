@@ -96,6 +96,15 @@ class PlatformCapabilitiesAndTemplatesTest {
         val desktopAnkiWeb = PresetStore.createFromTemplate(PresetTemplate.ANKI_WEB, desktop)
         assertEquals(AnkiTarget.ANKIWEB, desktopAnkiWeb.ankiTarget)
         assertEquals(MappedTargetAction.NONE, desktopAnkiWeb.bindings[PresetBindingKey(ClickButton.Y, PressType.LONG_PRESS)])
+        assertFalse(android.availableActions(AnkiTarget.ANKIWEB).contains(MappedTargetAction.ANKI_BURY))
+
+        val androidAnki = PresetStore.createFromTemplate(PresetTemplate.ANKI_LOCAL, android)
+        assertEquals(MappedTargetAction.ANKI_FLIP_OR_GOOD, androidAnki.bindings[PresetBindingKey(ClickButton.UP, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.ANKI_FLIP_OR_AGAIN, androidAnki.bindings[PresetBindingKey(ClickButton.LEFT, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.ANKI_FLIP_OR_HARD, androidAnki.bindings[PresetBindingKey(ClickButton.DOWN, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.ANKI_FLIP_OR_EASY, androidAnki.bindings[PresetBindingKey(ClickButton.RIGHT, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.ANKI_UNDO, androidAnki.bindings[PresetBindingKey(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.ANKI_BURY, androidAnki.bindings[PresetBindingKey(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS)])
     }
 
     @Test

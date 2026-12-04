@@ -94,13 +94,20 @@ data class ButtonGestureEvent(
     val isRepeat: Boolean = false
 )
 
+enum class AppThemeMode(val displayName: String) {
+    SYSTEM("System"),
+    LIGHT("Light"),
+    DARK("Dark")
+}
+
 enum class AnkiAction(val displayName: String) {
     FLIP_OR_AGAIN("Anki: Didn't Know / Again (1)"),
     FLIP_OR_HARD("Anki: Hard (2)"),
     FLIP_OR_GOOD("Anki: Knew It / Good (3)"),
     FLIP_OR_EASY("Anki: Easy (4)"),
     FLIP_CARD("Anki: Flip Card Only"),
-    UNDO("Anki: Undo Last Card")
+    UNDO("Anki: Undo Last Card"),
+    BURY("Anki: Bury Card")
 }
 
 enum class MyWhooshAction(val openBikeOpcode: Byte, val displayName: String) {
@@ -139,6 +146,7 @@ enum class MappedTargetAction(
     ANKI_FLIP_OR_HARD("Anki: Hard (2)", ankiAction = AnkiAction.FLIP_OR_HARD),
     ANKI_FLIP_OR_EASY("Anki: Easy (4)", ankiAction = AnkiAction.FLIP_OR_EASY),
     ANKI_FLIP_ONLY("Anki: Flip Card Only", ankiAction = AnkiAction.FLIP_CARD),
+    ANKI_BURY("Anki: Bury Card", ankiAction = AnkiAction.BURY),
     MW_STEER_LEFT("MyWhoosh: Steer Left", myWhooshAction = MyWhooshAction.STEER_LEFT),
     MW_STEER_RIGHT("MyWhoosh: Steer Right", myWhooshAction = MyWhooshAction.STEER_RIGHT),
     MW_CAMERA("MyWhoosh: Toggle Camera", myWhooshAction = MyWhooshAction.TOGGLE_CAMERA),
@@ -265,7 +273,10 @@ data class PlatformCapabilities(
         MappedTargetAction.entries.filter { supportsAction(it) }
 
     fun availableActions(ankiTarget: AnkiTarget): List<MappedTargetAction> =
-        availableActions().filterNot { ankiTarget == AnkiTarget.ANKIWEB && it == MappedTargetAction.ANKI_UNDO }
+        availableActions().filterNot {
+            ankiTarget == AnkiTarget.ANKIWEB &&
+                (it == MappedTargetAction.ANKI_UNDO || it == MappedTargetAction.ANKI_BURY)
+        }
 
     fun supportsAnkiTarget(target: AnkiTarget): Boolean = target in supportedAnkiTargets
 
@@ -354,7 +365,9 @@ data class AppConfiguration(
     val openBikeServerPort: Int = 21587,
     val useMyShiftTouchFallbackWhenNoClient: Boolean = false,
     val pinnedRightPodMac: String? = null,
-    val pinnedLeftPodMac: String? = null
+    val pinnedLeftPodMac: String? = null,
+    val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val dynamicColorEnabled: Boolean = true
 )
 
 interface ClickBleController {

@@ -108,6 +108,8 @@ class ActionRouterTest {
         router.routeGesture(ButtonGestureEvent(ClickButton.Z, PressType.SINGLE_CLICK))
         router.routeGesture(ButtonGestureEvent(ClickButton.LEFT, PressType.SINGLE_CLICK))
         router.routeGesture(ButtonGestureEvent(ClickButton.RIGHT, PressType.SINGLE_CLICK))
+        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK))
+        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS))
 
         testScheduler.advanceUntilIdle()
 
@@ -119,8 +121,10 @@ class ActionRouterTest {
                 AnkiAction.FLIP_OR_AGAIN,
                 AnkiAction.UNDO,
                 AnkiAction.FLIP_OR_HARD,
+                AnkiAction.FLIP_OR_AGAIN,
+                AnkiAction.FLIP_OR_EASY,
                 AnkiAction.UNDO,
-                AnkiAction.FLIP_CARD
+                AnkiAction.BURY
             ),
             ankiDispatcher.dispatchedActions
         )
