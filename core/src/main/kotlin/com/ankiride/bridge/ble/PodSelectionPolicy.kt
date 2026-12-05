@@ -4,7 +4,13 @@ import com.ankiride.bridge.core.AppConfiguration
 import com.ankiride.bridge.core.ClickButton
 import com.ankiride.bridge.core.PodAssignment
 
-/** Conservative controller selection and per-side pin isolation. */
+/**
+ * Conservative controller selection and per-side pin isolation.
+ *
+ * Pod ids come from [ZwiftPods], the one table that Android and the desktop Python worker share.
+ * A Click v1 (`0x09`) is only picked up in single-controller mode or when its address is pinned,
+ * and a Zwift Play controller is never selected unless it is pinned.
+ */
 object PodSelectionPolicy {
     enum class Side { LEFT, RIGHT }
 
@@ -24,7 +30,7 @@ object PodSelectionPolicy {
                 when {
                     address.equals(leftPin, true) -> Side.LEFT
                     address.equals(rightPin, true) -> Side.RIGHT
-                    podType == 0x08.toByte() || podType == 0x0B.toByte() -> Side.LEFT
+                    ZwiftPods.isLeftPodType(podType) -> Side.LEFT
                     else -> Side.RIGHT
                 }
             }
@@ -32,7 +38,7 @@ object PodSelectionPolicy {
             PodAssignment.RIGHT_CONTROLLER_ONLY -> {
                 when {
                     address.equals(rightPin, true) -> Side.RIGHT
-                    rightPin == null && (podType == 0x07.toByte() || podType == 0x0A.toByte()) -> Side.RIGHT
+                    rightPin == null && ZwiftPods.isRightPodType(podType) -> Side.RIGHT
                     else -> null
                 }
             }
@@ -41,8 +47,8 @@ object PodSelectionPolicy {
                 val side = when {
                     address.equals(rightPin, true) -> Side.RIGHT
                     address.equals(leftPin, true) -> Side.LEFT
-                    podType == 0x07.toByte() || podType == 0x0A.toByte() -> Side.RIGHT
-                    podType == 0x08.toByte() || podType == 0x0B.toByte() -> Side.LEFT
+                    ZwiftPods.isRightPodType(podType) -> Side.RIGHT
+                    ZwiftPods.isLeftPodType(podType) -> Side.LEFT
                     else -> return null
                 }
                 val sidePin = if (side == Side.RIGHT) rightPin else leftPin

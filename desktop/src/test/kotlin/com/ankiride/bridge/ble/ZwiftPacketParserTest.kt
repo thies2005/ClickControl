@@ -108,18 +108,33 @@ class ZwiftPacketParserTest {
 
     @Test
     fun testLegacy0x37ShiftPackets() {
-        // Legacy 0x37 Click packets
-        val shiftUpPacket = byteArrayOf(0x37, 0x08, 0x00)
-        val shiftUpMask = ZwiftPacketParser.parseActiveButtonMask(shiftUpPacket)
-        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, shiftUpMask)
+        // A Click v1 key-pad status is protobuf: field 1 is '+', field 2 is '-', 0 is pressed and a
+        // field that is left out is pressed as well.
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x10, 0x01)))
+        assertEquals(ClickButton.SHIFT_DOWN_LEFT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01)))
+        // Letting go of one rocker reports the other one as still held.
+        assertEquals(
+            ClickButton.SHIFT_UP_RIGHT.bitmask,
+            ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x00, 0x10, 0x01))
+        )
+        // All released, which used to be misread as '-' pressed.
+        assertEquals(0, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01, 0x10, 0x01)))
+        // An absent field keeps its default, so a bare 0x37 is both rockers held.
+        assertEquals(
+            ClickButton.SHIFT_UP_RIGHT.bitmask or ClickButton.SHIFT_DOWN_LEFT.bitmask,
+            ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37))
+        )
+        // An enum value outside ON/OFF counts as not pressed; unknown fields are skipped.
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x10, 0x02)))
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x09, 1, 2, 3, 4, 5, 6, 7, 8, 0x10, 0x01)))
+        assertEquals(ClickButton.SHIFT_DOWN_LEFT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x12, 0x03, 0xAA.toByte(), 0xBB.toByte(), 0xCC.toByte(), 0x08, 0x01)))
+    }
 
-        val shiftDownPacket = byteArrayOf(0x37, 0x08, 0x01)
-        val shiftDownMask = ZwiftPacketParser.parseActiveButtonMask(shiftDownPacket)
-        assertEquals(ClickButton.SHIFT_DOWN_LEFT.bitmask, shiftDownMask)
-
-        val unknownShiftPacket = byteArrayOf(0x37, 0x08, 0x02)
-        val unknownShiftMask = ZwiftPacketParser.parseActiveButtonMask(unknownShiftPacket)
-        assertEquals(0, unknownShiftMask)
+    @Test
+    fun batteryNotificationIsParsed() {
+        assertEquals(90, ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x10, 0x5A)))
+        assertNull(ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x10, 0x65)))
+        assertNull(ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x10)))
     }
 
     @Test
@@ -259,7 +274,7 @@ class ZwiftPacketParserTest {
 
     @Test
     fun testParseReturnsMapWithAllButtons() {
-        val packet = byteArrayOf(0x37, 0x08, 0x00) // SHIFT_UP_RIGHT
+        val packet = byteArrayOf(0x37, 0x10, 0x01) // '+' pressed, '-' released
         val map = ZwiftPacketParser.parse(packet)
         assertEquals(ClickButton.entries.size, map.size)
         assertTrue(map[ClickButton.SHIFT_UP_RIGHT] == true)

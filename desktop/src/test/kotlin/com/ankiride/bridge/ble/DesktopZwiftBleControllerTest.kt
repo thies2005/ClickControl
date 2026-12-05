@@ -404,10 +404,36 @@ class DesktopZwiftBleControllerTest {
     fun rockerPacketsAreTranslatedToTheirSourceSide() {
         val right = "AA:BB:CC:DD:EE:01"
         val left = "AA:BB:CC:DD:EE:02"
-        controller.handleRawNotification(left, byteArrayOf(0x37, 0x08, 0x00))
+        controller.handleRawNotification(left, byteArrayOf(0x37, 0x10, 0x01))
         assertEquals(ClickButton.SHIFT_UP_LEFT.bitmask, controller.podActiveMasks[left])
         controller.handleRawNotification(right, byteArrayOf(0x37, 0x08, 0x01))
         assertEquals(ClickButton.SHIFT_DOWN_RIGHT.bitmask, controller.podActiveMasks[right])
+
+        // Both rockers at once (`37`): each one lands on the side of the pod that sent it.
+        controller.handleRawNotification(left, byteArrayOf(0x37))
+        assertEquals(ClickButton.SHIFT_UP_LEFT.bitmask or ClickButton.SHIFT_DOWN_LEFT.bitmask, controller.podActiveMasks[left])
+        controller.handleRawNotification(right, byteArrayOf(0x37))
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask or ClickButton.SHIFT_DOWN_RIGHT.bitmask, controller.podActiveMasks[right])
+    }
+
+    @Test
+    fun batteryReportsAreEventsAndNeverButtonStates() {
+        val right = "AA:BB:CC:DD:EE:01"
+        controller.handleRawNotification(right, byteArrayOf(0x19, 0x10, 0x5A))
+        assertEquals(90, controller.podBattery.value[right])
+        assertNull("a battery packet must not become an active mask", controller.podActiveMasks[right])
+
+        // A level the worker read from the battery characteristic arrives as its own line.
+        val parse = controller.javaClass.getDeclaredMethod("parseWorkerLine", String::class.java).apply { isAccessible = true }
+        parse.invoke(controller, "BATTERY AA:BB:CC:DD:EE:01 100 gatt")
+        assertEquals(100, controller.podBattery.value[right])
+        // Unknown pods and out-of-range levels are ignored.
+        parse.invoke(controller, "BATTERY AA:BB:CC:DD:EE:09 50 gatt")
+        parse.invoke(controller, "BATTERY AA:BB:CC:DD:EE:01 101 gatt")
+        assertEquals(mapOf(right to 100), controller.podBattery.value)
+
+        controller.disconnect()
+        assertEquals(emptyMap<String, Int>(), controller.podBattery.value)
     }
     @Test
     fun singleControllerPreservesOppositeSideBitsFromOneLink() {

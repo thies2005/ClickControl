@@ -89,14 +89,33 @@ class ZwiftPacketParserTest {
 
     @Test
     fun testLegacy0x37ShiftPackets() {
-        // Legacy 0x37 Click packets
-        val shiftUpPacket = byteArrayOf(0x37, 0x08, 0x00)
-        val shiftUpMask = ZwiftPacketParser.parseActiveButtonMask(shiftUpPacket)
-        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, shiftUpMask)
+        // A Click v1 key-pad status is protobuf: field 1 is '+', field 2 is '-', 0 is pressed and a
+        // field that is left out is pressed as well.
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x10, 0x01)))
+        assertEquals(ClickButton.SHIFT_DOWN_LEFT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01)))
+        // Letting go of one rocker reports the other one as still held.
+        assertEquals(
+            ClickButton.SHIFT_DOWN_LEFT.bitmask,
+            ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01, 0x10, 0x00))
+        )
+        // All released, which used to be misread as '-' pressed.
+        assertEquals(0, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01, 0x10, 0x01)))
+        // An absent field keeps its default, so a bare 0x37 is both rockers held.
+        assertEquals(
+            ClickButton.SHIFT_UP_RIGHT.bitmask or ClickButton.SHIFT_DOWN_LEFT.bitmask,
+            ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37))
+        )
+        // Unknown fields are skipped and anything malformed is ignored rather than guessed at.
+        assertEquals(ClickButton.SHIFT_UP_RIGHT.bitmask, ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x15, 1, 2, 3, 4, 0x10, 0x01)))
+        assertNull(ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x80.toByte())))
+        assertNull(ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x12, 0x40)))
+    }
 
-        val shiftDownPacket = byteArrayOf(0x37, 0x08, 0x01)
-        val shiftDownMask = ZwiftPacketParser.parseActiveButtonMask(shiftDownPacket)
-        assertEquals(ClickButton.SHIFT_DOWN_LEFT.bitmask, shiftDownMask)
+    @Test
+    fun batteryNotificationIsParsed() {
+        assertEquals(90, ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x10, 0x5A)))
+        assertNull(ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x10, 0xFF.toByte())))
+        assertNull(ZwiftPacketParser.parseBatteryPercent(byteArrayOf(0x19, 0x00)))
     }
 
     @Test

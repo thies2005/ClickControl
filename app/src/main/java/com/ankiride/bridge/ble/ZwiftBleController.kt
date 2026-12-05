@@ -16,7 +16,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.EnumMap
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -36,12 +38,13 @@ class ZwiftBleController(
         val COMMAND_RESPONSE_CHAR_UUID: UUID = UUID.fromString("00000004-19ca-4651-86e5-fa29dcdd09d1")
         val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
 
-        const val ZWIFT_MANUFACTURER_ID = 0x094A
-        const val DEVICE_ID_RIGHT_POD: Byte = 0x07
-        const val DEVICE_ID_LEFT_POD: Byte = 0x08
-        const val DEVICE_ID_CLICK: Byte = 0x09
-        const val DEVICE_ID_CLICK_V2_RIGHT: Byte = 0x0A
-        const val DEVICE_ID_RIDE_LEFT: Byte = 0x0B
+        // The one table of Zwift pod ids, shared with the desktop worker.
+        const val ZWIFT_MANUFACTURER_ID = ZwiftPods.MANUFACTURER_ID
+        const val DEVICE_ID_RIGHT_POD: Byte = ZwiftPods.RIDE_RIGHT
+        const val DEVICE_ID_LEFT_POD: Byte = ZwiftPods.RIDE_LEFT
+        const val DEVICE_ID_CLICK: Byte = ZwiftPods.CLICK_V1
+        const val DEVICE_ID_CLICK_V2_RIGHT: Byte = ZwiftPods.CLICK_V2_RIGHT
+        const val DEVICE_ID_RIDE_LEFT: Byte = ZwiftPods.CLICK_V2_LEFT
 
         val RIDE_ON_HANDSHAKE = byteArrayOf(0x52, 0x69, 0x64, 0x65, 0x4F, 0x6E) // "RideOn"
 
@@ -112,6 +115,13 @@ class ZwiftBleController(
     /** What the user should know about the connected 4-Arrow pod; null while it simply works. */
     val controllerNotice: StateFlow<PodKeepAlivePolicy.Notice?> = _controllerNotice.asStateFlow()
 
+    private val _podBattery = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Latest battery level per pod address, as the pod's `19 10` notifications report it. */
+    val podBattery: StateFlow<Map<String, Int>> = _podBattery.asStateFlow()
+    private val _batteryEvents = MutableSharedFlow<PodBatteryEvent>(extraBufferCapacity = 32)
+    /** Every battery report as it arrives. */
+    val batteryEvents: SharedFlow<PodBatteryEvent> = _batteryEvents.asSharedFlow()
+
     private var tickerJob: Job? = null
     private var currentConfig = AppConfiguration()
     private var isScanning = false
@@ -142,19 +152,10 @@ class ZwiftBleController(
             val side = PodSelectionPolicy.sideFor(address, podType, currentConfig) ?: return
             if (podType != null) podTypes[address] = podType else podTypes.remove(address)
             val isLeftPod = side == PodSelectionPolicy.Side.LEFT
-            val podLabel = when (podType) {
-                DEVICE_ID_RIGHT_POD -> "RightPod(0x07)"
-                DEVICE_ID_LEFT_POD -> "LeftPod(0x08)"
-                DEVICE_ID_CLICK -> "Click(0x09)"
-                DEVICE_ID_CLICK_V2_RIGHT -> "ClickV2Right(0x0A)"
-                DEVICE_ID_RIDE_LEFT -> "Click4Way(0x0B)"
-                null -> "ZwiftPod"
-                else -> "Pod(0x%02X)".format(podType)
-            }
 
             DiagnosticLogger.info(
                 LogCategory.BLE,
-                "Discovered Zwift controller: name=${device.name ?: "Zwift Click"}, mac=$address, pod=$podLabel, rssi=${result.rssi}dBm"
+                "Discovered Zwift controller: name=${device.name ?: "Zwift Click"}, mac=$address, pod=${ZwiftPods.label(podType)}, rssi=${result.rssi}dBm"
             )
             connectToDevice(device, isLeftPod, podType)
         }
@@ -450,6 +451,12 @@ class ZwiftBleController(
         writeRideOnHandshake(gatt, service)
     }
 
+    private fun reportBattery(address: String, percent: Int, fromNotification: Boolean) {
+        _podBattery.update { it + (address to percent) }
+        DiagnosticLogger.info(LogCategory.BLE, "Battery $percent% reported by $address (${if (fromNotification) "notification" else "battery read"})")
+        _batteryEvents.tryEmit(PodBatteryEvent(address, percent, fromNotification))
+    }
+
     private fun updatePressedButtonsFlow(combinedMask: Int) {
         val active = ClickButton.entries
             .filter { (combinedMask and it.bitmask) != 0 }
@@ -478,17 +485,18 @@ class ZwiftBleController(
         if (charUuid != MEASUREMENT_CHAR_UUID && (allowedChars == null || charUuid !in allowedChars)) return
 
         val msgId = value[0]
-        // Ignore periodic idle keep-alive heartbeats (0x15, 0x19)
-        if (msgId == 0x15.toByte() || msgId == 0x19.toByte()) return
+        // Ignore the periodic idle keep-alive heartbeat (0x15).
+        if (msgId == 0x15.toByte()) return
+        // `19 10 <percent>` is the pod's battery level, not a button state.
+        if (msgId == ZwiftPacketParser.MSG_BATTERY_STATUS) {
+            ZwiftPacketParser.parseBatteryPercent(value)?.let { reportBattery(address, it, fromNotification = true) }
+            return
+        }
 
         val hex = value.joinToString(" ") { "%02X".format(it) }
         var parsedMask = ZwiftPacketParser.parseActiveButtonMask(value)
         if (parsedMask != null && currentConfig.podAssignment != PodAssignment.SINGLE_CONTROLLER && value[0] == ZwiftPacketParser.MSG_CLICK_V1_SHIFT) {
-            parsedMask = when {
-                isLeftPod && parsedMask == ClickButton.SHIFT_UP_RIGHT.bitmask -> ClickButton.SHIFT_UP_LEFT.bitmask
-                !isLeftPod && parsedMask == ClickButton.SHIFT_DOWN_LEFT.bitmask -> ClickButton.SHIFT_DOWN_RIGHT.bitmask
-                else -> parsedMask
-            }
+            parsedMask = ZwiftPacketParser.translateClickV1Mask(parsedMask, isLeftPod)
         }
         val mask = parsedMask?.let {
             PodSelectionPolicy.filterMask(it, if (isLeftPod) PodSelectionPolicy.Side.LEFT else PodSelectionPolicy.Side.RIGHT, currentConfig.podAssignment)
@@ -666,6 +674,7 @@ class ZwiftBleController(
         fourArrowWatchdogs.remove(address)?.cancel()
         connectedPods.remove(address)
         podActiveMasks.remove(address)
+        _podBattery.update { it - address }
         pendingCccdWrites.remove(address)
         subscribedNotifyChars.remove(address)
         rideOnRetried.remove(address)
@@ -720,6 +729,7 @@ class ZwiftBleController(
         pendingReleaseHoldMs.clear()
         reconnectGates.clear()
         podTypes.clear()
+        _podBattery.value = emptyMap()
         _pressedButtons.value = emptySet()
         gestureEngine.reset()
         _connectionState.value = BleConnectionState.DISCONNECTED

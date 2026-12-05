@@ -6,7 +6,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
@@ -46,6 +48,13 @@ class DesktopZwiftBleController(
 
     private val _lastWorkerError = MutableStateFlow<String?>(null)
     val lastWorkerError: StateFlow<String?> = _lastWorkerError.asStateFlow()
+
+    private val _podBattery = MutableStateFlow<Map<String, Int>>(emptyMap())
+    /** Latest battery level per pod address, from `19 10` notifications and the worker's battery reads. */
+    val podBattery: StateFlow<Map<String, Int>> = _podBattery.asStateFlow()
+    private val _batteryEvents = MutableSharedFlow<PodBatteryEvent>(extraBufferCapacity = 32)
+    /** Every battery report as it arrives. */
+    val batteryEvents: SharedFlow<PodBatteryEvent> = _batteryEvents.asSharedFlow()
 
     val podActiveMasks = ConcurrentHashMap<String, Int>()
     private val lastLoggedPayloadHex = ConcurrentHashMap<String, String>()
@@ -317,6 +326,7 @@ class DesktopZwiftBleController(
                     "DISCONNECTED" -> {
                         if (mac != null) {
                             podActiveMasks.remove(mac)
+                            _podBattery.update { it - mac }
                             gestureEngine.clearDisconnectedButtons(podActiveMasks.values.fold(0) { acc, mask -> acc or mask })
                             if (_connectedRightMac.value.equals(mac, ignoreCase = true)) {
                                 _connectedRightMac.value = null
@@ -357,6 +367,21 @@ class DesktopZwiftBleController(
                 }
             }
 
+            line.startsWith("BATTERY ") -> {
+                // `BATTERY <mac> <percent> <notify|gatt>`: a level the Python worker read from the battery
+                // characteristic, which never arrives as a notification.
+                val parts = line.removePrefix("BATTERY ").trim().split(" ")
+                val mac = parts.getOrNull(0)
+                val percent = parts.getOrNull(1)?.toIntOrNull()
+                val known = mac != null && (
+                    _connectedRightMac.value.equals(mac, ignoreCase = true) ||
+                        _connectedLeftMac.value.equals(mac, ignoreCase = true)
+                    )
+                if (known && percent != null && percent in 0..ZwiftPacketParser.BATTERY_MAX_PERCENT) {
+                    reportBattery(mac!!, percent, fromNotification = parts.getOrNull(2) != "gatt")
+                }
+            }
+
             line.startsWith("LOG ") -> {
                 val parts = line.removePrefix("LOG ").trim().split(" ", limit = 2)
                 val level = parts.getOrNull(0)?.uppercase() ?: "INFO"
@@ -377,19 +402,20 @@ class DesktopZwiftBleController(
     fun handleRawNotification(mac: String, payload: ByteArray, nowMs: Long = System.currentTimeMillis()) {
         if (payload.isEmpty()) return
         val msgId = payload[0]
-        // Suppress periodic idle keep-alive heartbeats (0x15, 0x19)
-        if (msgId == 0x15.toByte() || msgId == 0x19.toByte()) return
+        // Suppress the periodic idle keep-alive heartbeat (0x15).
+        if (msgId == 0x15.toByte()) return
 
         val isRight = _connectedRightMac.value.equals(mac, ignoreCase = true)
         val isLeft = _connectedLeftMac.value.equals(mac, ignoreCase = true)
         if (!isRight && !isLeft) return
+        // `19 10 <percent>` is the pod's battery level, not a button state.
+        if (msgId == ZwiftPacketParser.MSG_BATTERY_STATUS) {
+            ZwiftPacketParser.parseBatteryPercent(payload)?.let { reportBattery(mac, it, fromNotification = true) }
+            return
+        }
         var mask = ZwiftPacketParser.parseActiveButtonMask(payload)
         if (mask != null && currentConfig.podAssignment != PodAssignment.SINGLE_CONTROLLER && payload[0] == ZwiftPacketParser.MSG_CLICK_V1_SHIFT) {
-            mask = when {
-                isLeft && mask == ClickButton.SHIFT_UP_RIGHT.bitmask -> ClickButton.SHIFT_UP_LEFT.bitmask
-                isRight && mask == ClickButton.SHIFT_DOWN_LEFT.bitmask -> ClickButton.SHIFT_DOWN_RIGHT.bitmask
-                else -> mask
-            }
+            mask = ZwiftPacketParser.translateClickV1Mask(mask, isLeft)
         }
         if (mask == null) {
             val hex = payload.joinToString(" ") { "%02X".format(it) }
@@ -412,6 +438,12 @@ class DesktopZwiftBleController(
         }
 
         updateCurrentButtonsAndProcess(nowMs)
+    }
+
+    private fun reportBattery(mac: String, percent: Int, fromNotification: Boolean) {
+        _podBattery.update { it + (mac to percent) }
+        DiagnosticLogger.info(LogCategory.BLE, "Battery $percent% reported by $mac (${if (fromNotification) "notification" else "battery read"})")
+        _batteryEvents.tryEmit(PodBatteryEvent(mac, percent, fromNotification))
     }
 
     private fun updateCurrentButtonsAndProcess(nowMs: Long = System.currentTimeMillis()) {
@@ -464,6 +496,7 @@ class DesktopZwiftBleController(
         }
         _connectedRightMac.value = null
         _connectedLeftMac.value = null
+        _podBattery.value = emptyMap()
         _lastWorkerError.value = null
         _connectionState.value = BleConnectionState.DISCONNECTED
     }
