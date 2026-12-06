@@ -12,7 +12,7 @@ android {
         applicationId = "com.ankiride.bridge"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1000097
+        versionCode = 1000099
         versionName = "0.1.0"
         // Keep literal defaults above for source builds; CI allocates monotonic codes.
         System.getenv("ANDROID_VERSION_CODE")?.let { versionCode = it.toInt() }
