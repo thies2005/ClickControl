@@ -261,11 +261,12 @@ fun HardwareButtonBadge(button: ClickButton, sizeDp: Int = 30) {
 fun PresetEditor(
     config: AppConfiguration,
     onChange: (AppConfiguration) -> Unit,
-    allowAnkiDroid: Boolean = false,
+    editingPresetId: String? = null,
+    onEditPreset: (String) -> Unit = {},
     onDirtyChanged: (Boolean) -> Unit = {}
 ) {
     val capabilities = remember { PlatformCapabilities.desktop() }
-    val current = PresetStore.active(config) ?: return
+    val current = config.presets.firstOrNull { it.id == editingPresetId } ?: PresetStore.active(config) ?: return
     var draft by remember(current.id, current) { mutableStateOf(current) }
     var selectionOpen by remember { mutableStateOf(false) }
     var templateOpen by remember { mutableStateOf(false) }
@@ -275,7 +276,8 @@ fun PresetEditor(
     val dirty = draft != current
     LaunchedEffect(dirty) { onDirtyChanged(dirty) }
     var managementOpen by remember { mutableStateOf(false) }
-    var rightPod by remember { mutableStateOf(true) }
+    var rightPod by remember(config.podAssignment) { mutableStateOf(true) }
+    val showLeftPod = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
     val testScope = rememberCoroutineScope()
     val testDispatcher = remember { DesktopGenericInputDispatcher }
     var editorRevision by remember { mutableIntStateOf(0) }
@@ -315,7 +317,7 @@ fun PresetEditor(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                             shape = RoundedCornerShape(8.dp)
                         ) {
-                            Text("Active: ${current.name} ▾")
+                            Text("${current.name} ▾")
                         }
                         DropdownMenu(expanded = selectionOpen, onDismissRequest = { selectionOpen = false }) {
                             config.presets.forEach { preset ->
@@ -323,7 +325,7 @@ fun PresetEditor(
                                     text = { Text(preset.name) },
                                     onClick = {
                                         selectionOpen = false
-                                        if (dirty) pendingSelection = preset.id else onChange(config.copy(activePresetId = preset.id))
+                                        if (dirty) pendingSelection = preset.id else onEditPreset(preset.id)
                                     }
                                 )
                             }
@@ -340,7 +342,7 @@ fun PresetEditor(
                             Text("New from template ▾")
                         }
                         DropdownMenu(expanded = templateOpen, onDismissRequest = { templateOpen = false }) {
-                            PresetTemplate.entries.forEach { template ->
+                            PresetStore.templates(capabilities).forEach { template ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {
@@ -350,7 +352,8 @@ fun PresetEditor(
                                     },
                                     onClick = {
                                         val created = PresetStore.createFromTemplate(template, capabilities)
-                                        onChange(config.copy(presets = config.presets + created, activePresetId = created.id))
+                                        onChange(config.copy(presets = config.presets + created))
+                                        onEditPreset(created.id)
                                         templateOpen = false
                                     }
                                 )
@@ -423,7 +426,8 @@ fun PresetEditor(
                                             name = "${draft.name} copy",
                                             ankiTarget = capabilities.normalizeAnkiTarget(draft.ankiTarget)
                                         )
-                                        onChange(config.copy(presets = config.presets + duplicate, activePresetId = duplicate.id))
+                                        onChange(config.copy(presets = config.presets + duplicate))
+                                        onEditPreset(duplicate.id)
                                         managementOpen = false
                                     }
                                 )
@@ -504,11 +508,11 @@ fun PresetEditor(
         // Button Selector + Press/Hold Binding Editor
         AdwPreferencesGroup(
             title = "Button Actions",
-            description = "Select a controller side and button to configure Press and Hold actions."
+            description = "Select a controller and a button to configure Press and Hold actions."
         ) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(true to "Right controller", false to "Left controller").forEach { (right, label) ->
+                if (showLeftPod) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(true to ControllerNames.BUTTONS, false to ControllerNames.ARROWS).forEach { (right, label) ->
                         FilterChip(
                             selected = rightPod == right,
                             onClick = {
@@ -526,7 +530,7 @@ fun PresetEditor(
                 }
 
                 val buttons = ClickButton.entries.map { it.canonicalButton }.distinct().filter {
-                    it.isRightPod == rightPod && (it.isPrimaryConfigurable || it == ClickButton.SHIFT_UP_LEFT || it == ClickButton.SHIFT_DOWN_RIGHT)
+                    it.isRightPod == rightPod && (it.isPrimaryConfigurable || (showLeftPod && (it == ClickButton.SHIFT_UP_LEFT || it == ClickButton.SHIFT_DOWN_RIGHT)))
                 }
 
                 Column(
@@ -766,7 +770,7 @@ fun PresetEditor(
             onDismissRequest = { pendingSelection = null },
             title = { Text("Discard unsaved changes?") },
             text = { Text("Your changes to ${current.name} have not been saved.") },
-            confirmButton = { TextButton(onClick = { onChange(config.copy(activePresetId = pendingSelection)); pendingSelection = null }) { Text("Discard") } },
+            confirmButton = { TextButton(onClick = { pendingSelection?.let(onEditPreset); pendingSelection = null }) { Text("Discard") } },
             dismissButton = { TextButton(onClick = { pendingSelection = null }) { Text("Keep editing") } }
         )
     }
@@ -778,7 +782,8 @@ fun PresetEditor(
             confirmButton = {
                 TextButton(onClick = {
                     val remaining = config.presets.filterNot { it.id == current.id }
-                    onChange(config.copy(presets = remaining, activePresetId = remaining.first().id))
+                    onChange(config.copy(presets = remaining, activePresetId = config.activePresetId?.takeUnless { it == current.id } ?: remaining.first().id))
+                    onEditPreset(remaining.first().id)
                     confirmDelete = false
                 }) { Text("Delete") }
             },
@@ -837,22 +842,17 @@ private fun AreaPercentFields(
 @Composable
 fun MappingOverview(config: AppConfiguration) {
     val preset = PresetStore.active(config) ?: return
-    val capabilities = remember { PlatformCapabilities.desktop() }
-    val targetLabel = when (capabilities.normalizeAnkiTarget(preset.ankiTarget)) {
-        AnkiTarget.ANKIWEB -> "AnkiWeb (Browser)"
-        else -> "Desktop Anki (AnkiConnect)"
-    }
-    val buttons = remember {
+    val showLeftPod = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
+    val buttons = remember(showLeftPod) {
         ClickButton.entries.map { it.canonicalButton }.distinct()
-            .filter { it.isPrimaryConfigurable || it == ClickButton.SHIFT_UP_LEFT || it == ClickButton.SHIFT_DOWN_RIGHT }
+            .filter { it.isPrimaryConfigurable || (showLeftPod && (it == ClickButton.SHIFT_UP_LEFT || it == ClickButton.SHIFT_DOWN_RIGHT)) }
     }
     val rightButtons = remember(buttons) { buttons.filter { it.isRightPod } }
     val leftButtons = remember(buttons) { buttons.filter { !it.isRightPod } }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Anki destination: $targetLabel", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            listOf("Right Controller" to rightButtons, "Left Controller" to leftButtons).forEach { (heading, group) ->
+            (listOf(ControllerNames.BUTTONS to rightButtons) + if (showLeftPod) listOf(ControllerNames.ARROWS to leftButtons) else emptyList()).forEach { (heading, group) ->
                 AdwPreferencesGroup(title = heading, modifier = Modifier.weight(1f)) {
                     group.forEachIndexed { idx, button ->
                         val press = PresetStore.bindingLabel(preset, PresetBindingKey(button, PressType.SINGLE_CLICK), PlatformKind.DESKTOP)

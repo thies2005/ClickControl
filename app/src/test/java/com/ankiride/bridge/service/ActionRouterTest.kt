@@ -49,46 +49,17 @@ class ActionRouterTest {
             myWhooshDispatcher = myWhooshDispatcher
         )
 
-        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_UP_LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS))
-        router.routeGesture(ButtonGestureEvent(ClickButton.LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.RIGHT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.UP, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.DOWN, PressType.SINGLE_CLICK))
-
         router.routeGesture(ButtonGestureEvent(ClickButton.Y, PressType.SINGLE_CLICK))
         router.routeGesture(ButtonGestureEvent(ClickButton.Y, PressType.LONG_PRESS))
         router.routeGesture(ButtonGestureEvent(ClickButton.Z, PressType.SINGLE_CLICK))
         router.routeGesture(ButtonGestureEvent(ClickButton.A, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.A, PressType.LONG_PRESS))
         router.routeGesture(ButtonGestureEvent(ClickButton.B, PressType.SINGLE_CLICK))
-
+        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK))
         testScheduler.advanceUntilIdle()
 
-        assertEquals(
-            listOf(
-                MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.SHIFT_DOWN,
-                MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.TOGGLE_CAMERA,
-                MyWhooshAction.HUD_TOGGLE,
-                MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.SHIFT_DOWN
-            ),
-            myWhooshDispatcher.dispatchedActions
-        )
-        assertEquals(
-            listOf(
-                AnkiAction.FLIP_OR_AGAIN,
-                AnkiAction.UNDO,
-                AnkiAction.FLIP_OR_HARD,
-                AnkiAction.FLIP_OR_GOOD,
-                AnkiAction.FLIP_OR_EASY,
-                AnkiAction.FLIP_OR_GOOD
-            ),
-            ankiDispatcher.dispatchedActions
-        )
+        assertEquals(listOf(MyWhooshAction.SHIFT_DOWN, MyWhooshAction.SHIFT_UP), myWhooshDispatcher.dispatchedActions)
+        assertEquals(listOf(AnkiAction.FLIP_OR_AGAIN, AnkiAction.UNDO, AnkiAction.FLIP_OR_GOOD, AnkiAction.FLIP_CARD),
+            ankiDispatcher.dispatchedActions)
     }
 
     @Test
@@ -117,7 +88,6 @@ class ActionRouterTest {
         assertTrue(myWhooshDispatcher.dispatchedActions.isEmpty())
         assertEquals(
             listOf(
-                AnkiAction.FLIP_OR_GOOD,
                 AnkiAction.FLIP_OR_EASY,
                 AnkiAction.FLIP_OR_AGAIN,
                 AnkiAction.UNDO,
@@ -142,31 +112,15 @@ class ActionRouterTest {
             myWhooshDispatcher = myWhooshDispatcher
         )
 
-        router.routeGesture(ButtonGestureEvent(ClickButton.A, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.Z, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_UP_LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.LEFT, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.RIGHT, PressType.SINGLE_CLICK))
         router.routeGesture(ButtonGestureEvent(ClickButton.Y, PressType.SINGLE_CLICK))
-        router.routeGesture(ButtonGestureEvent(ClickButton.Y, PressType.LONG_PRESS))
-
+        router.routeGesture(ButtonGestureEvent(ClickButton.B, PressType.SINGLE_CLICK))
+        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK))
+        router.routeGesture(ButtonGestureEvent(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS))
         testScheduler.advanceUntilIdle()
 
         assertTrue(ankiDispatcher.dispatchedActions.isEmpty())
-        assertEquals(
-            listOf(
-                MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.SHIFT_DOWN,
-                MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.SHIFT_DOWN,
-                MyWhooshAction.TOGGLE_CAMERA,
-                MyWhooshAction.HUD_TOGGLE,
-                MyWhooshAction.TOGGLE_CAMERA,
-                MyWhooshAction.HUD_TOGGLE
-            ),
-            myWhooshDispatcher.dispatchedActions
-        )
+        assertEquals(listOf(MyWhooshAction.SHIFT_UP, MyWhooshAction.SHIFT_DOWN, MyWhooshAction.TOGGLE_CAMERA, MyWhooshAction.HUD_TOGGLE),
+            myWhooshDispatcher.dispatchedActions)
     }
 
     @Test
@@ -183,10 +137,10 @@ class ActionRouterTest {
 
         router.routeGesture(ButtonGestureEvent(ClickButton.A, PressType.SINGLE_CLICK))
         testScheduler.advanceUntilIdle()
-        assertEquals(listOf(AnkiAction.FLIP_OR_GOOD), ankiDispatcher.dispatchedActions)
+        assertEquals(listOf(AnkiAction.FLIP_OR_EASY), ankiDispatcher.dispatchedActions)
 
         currentConfig = currentConfig.copy(activePresetId = bikePreset.id)
-        router.routeGesture(ButtonGestureEvent(ClickButton.A, PressType.SINGLE_CLICK))
+        router.routeGesture(ButtonGestureEvent(ClickButton.Y, PressType.SINGLE_CLICK))
         testScheduler.advanceUntilIdle()
         assertEquals(listOf(MyWhooshAction.SHIFT_UP), myWhooshDispatcher.dispatchedActions)
     }

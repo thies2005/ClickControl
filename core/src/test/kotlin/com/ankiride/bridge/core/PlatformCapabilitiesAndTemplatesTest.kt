@@ -54,7 +54,7 @@ class PlatformCapabilitiesAndTemplatesTest {
     }
 
     @Test
-    fun starterTemplatesMatchEachPlatformStrictlyIncludingOptionBAndOptionC() {
+    fun starterTemplatesUseSupportedActionsOnEachPlatform() {
         val desktop = PlatformCapabilities.desktop()
         val android = PlatformCapabilities.android()
 
@@ -83,14 +83,14 @@ class PlatformCapabilitiesAndTemplatesTest {
         }
 
         val bikeOnly = PresetStore.createFromTemplate(PresetTemplate.MYWHOOSH_SHIFTING, android)
-        assertEquals(MappedTargetAction.MW_SHIFT_UP, bikeOnly.bindings[PresetBindingKey(ClickButton.A, PressType.SINGLE_CLICK)])
-        assertEquals(MappedTargetAction.MW_SHIFT_DOWN, bikeOnly.bindings[PresetBindingKey(ClickButton.Z, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.MW_SHIFT_UP, bikeOnly.bindings[PresetBindingKey(ClickButton.Y, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.MW_SHIFT_DOWN, bikeOnly.bindings[PresetBindingKey(ClickButton.B, PressType.SINGLE_CLICK)])
         assertTrue(bikeOnly.bindings.values.none { it.ankiAction != null || it.isGenericInput })
 
         val rideWebDesktop = PresetStore.createFromTemplate(PresetTemplate.RIDE_WEB_SLIDES, desktop)
         assertTrue(PresetStore.activePresetUsesMyWhoosh(AppConfiguration(presets = listOf(rideWebDesktop), activePresetId = rideWebDesktop.id)))
         assertFalse(PresetStore.activePresetUsesAnki(AppConfiguration(presets = listOf(rideWebDesktop), activePresetId = rideWebDesktop.id)))
-        assertEquals(MappedTargetAction.SCREEN_SCROLL, rideWebDesktop.bindings[PresetBindingKey(ClickButton.DOWN, PressType.SINGLE_CLICK)])
+        assertEquals(MappedTargetAction.KEYBOARD_INPUT, rideWebDesktop.bindings[PresetBindingKey(ClickButton.DOWN, PressType.SINGLE_CLICK)])
         assertEquals(MappedTargetAction.KEYBOARD_INPUT, rideWebDesktop.bindings[PresetBindingKey(ClickButton.RIGHT, PressType.SINGLE_CLICK)])
 
         val desktopAnkiWeb = PresetStore.createFromTemplate(PresetTemplate.ANKI_WEB, desktop)
@@ -105,6 +105,66 @@ class PlatformCapabilitiesAndTemplatesTest {
         assertEquals(MappedTargetAction.ANKI_FLIP_OR_EASY, androidAnki.bindings[PresetBindingKey(ClickButton.RIGHT, PressType.SINGLE_CLICK)])
         assertEquals(MappedTargetAction.ANKI_UNDO, androidAnki.bindings[PresetBindingKey(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK)])
         assertEquals(MappedTargetAction.ANKI_BURY, androidAnki.bindings[PresetBindingKey(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS)])
+    }
+
+    @Test
+    fun desktopRightPodStarterBindingsCoverEveryWorkflow() {
+        val desktop = PlatformCapabilities.desktop()
+        val (presets, _) = PresetStore.defaultStarterPresets(desktop)
+        assertEquals(7, presets.size)
+        val single = PressType.SINGLE_CLICK
+        val long = PressType.LONG_PRESS
+        val plus = ClickButton.SHIFT_UP_RIGHT
+        val docs = presets.single { it.name == "Document Scrolling" }
+        for ((button, key) in mapOf(ClickButton.Y to PortableKey.UP, ClickButton.B to PortableKey.DOWN,
+                ClickButton.Z to PortableKey.LEFT, ClickButton.A to PortableKey.RIGHT)) {
+            val binding = PresetBindingKey(button, single)
+            assertEquals(MappedTargetAction.KEYBOARD_INPUT, docs.bindings[binding])
+            assertEquals(key, docs.inputConfigs[binding]?.key)
+            assertEquals(true, docs.inputConfigs[binding]?.repeatWhileHeld)
+        }
+        assertEquals(75L, docs.gestureTiming.repeatIntervalMs)
+        assertEquals(PortableKey.PAGE_DOWN, docs.inputConfigs[PresetBindingKey(plus, single)]?.key)
+        assertEquals(PortableKey.HOME, docs.inputConfigs[PresetBindingKey(plus, long)]?.key)
+        val presentation = presets.single { it.name == "Presentations" }
+        assertEquals(PortableKey.PAGE_UP, presentation.inputConfigs[PresetBindingKey(ClickButton.Y, single)]?.key)
+        assertEquals(PortableKey.F5, presentation.inputConfigs[PresetBindingKey(plus, single)]?.key)
+        assertEquals(PortableKey.ESCAPE, presentation.inputConfigs[PresetBindingKey(plus, long)]?.key)
+        val anki = presets.single { it.name == "Anki Desktop" }
+        assertEquals(MappedTargetAction.ANKI_FLIP_OR_EASY, anki.bindings[PresetBindingKey(ClickButton.A, single)])
+        assertEquals(MappedTargetAction.ANKI_UNDO, anki.bindings[PresetBindingKey(ClickButton.Y, long)])
+        assertFalse(presets.single { it.ankiTarget == AnkiTarget.ANKIWEB }.bindings.containsValue(MappedTargetAction.ANKI_UNDO))
+        val ride = presets.single { it.name == "Ride Only (Phone)" }
+        val rideConfig = AppConfiguration(presets = listOf(ride))
+        assertEquals(MappedTargetAction.MW_STEER_LEFT, PresetStore.buttonPressProfile(rideConfig, ClickButton.Z).holdAction)
+        assertEquals(MappedTargetAction.MW_STEER_RIGHT, PresetStore.buttonPressProfile(rideConfig, ClickButton.A).holdAction)
+        assertEquals(MappedTargetAction.MW_HUD, ride.bindings[PresetBindingKey(plus, long)])
+        val rideDocs = presets.single { it.name == "Ride + Docs" }
+        assertEquals(75L, rideDocs.gestureTiming.repeatIntervalMs)
+        assertEquals(true, rideDocs.inputConfigs[PresetBindingKey(ClickButton.B, single)]?.repeatWhileHeld)
+        assertEquals(MappedTargetAction.MW_SHIFT_DOWN, rideDocs.bindings[PresetBindingKey(ClickButton.Z, single)])
+        val rideAnki = presets.single { it.name == "Ride + Anki" }
+        assertEquals(MappedTargetAction.ANKI_UNDO, rideAnki.bindings[PresetBindingKey(ClickButton.Y, long)])
+        assertEquals(MappedTargetAction.MW_SHIFT_UP, rideAnki.bindings[PresetBindingKey(ClickButton.A, single)])
+    }
+
+    @Test
+    fun androidAccessibilityAndUndoDependOnTheActivePresetAndDeliveryMode() {
+        val (presets, _) = PresetStore.defaultStarterPresets(PlatformCapabilities.android())
+        assertEquals(7, presets.size)
+        val official = AppConfiguration(presets = presets)
+        val native = official.copy(ankiDroidDeliveryMode = AnkiDroidDeliveryMode.NATIVE_VIEWER)
+        val expectedOfficial = setOf("AnkiDroid", "Ride + AnkiDroid", "Document Scrolling", "Ride + Docs", "AnkiWeb")
+        assertEquals(expectedOfficial, presets.filter { PresetStore.requiresAccessibilityOnAndroid(it, official) }.map { it.name }.toSet())
+        assertEquals(expectedOfficial - setOf("AnkiDroid", "Ride + AnkiDroid"),
+            presets.filter { PresetStore.requiresAccessibilityOnAndroid(it, native) }.map { it.name }.toSet())
+        presets.filter { it.ankiTarget == AnkiTarget.ANKIDROID && it.name in setOf("AnkiDroid", "Ride + AnkiDroid") }.forEach { preset ->
+            val key = PresetBindingKey(ClickButton.Y, PressType.LONG_PRESS)
+            assertEquals(MappedTargetAction.ANKI_UNDO, PresetStore.effectiveAction(preset, key, official))
+            assertEquals(MappedTargetAction.NONE, PresetStore.effectiveAction(preset, key, native))
+            val profile = PresetStore.buttonPressProfile(native.copy(activePresetId = preset.id), ClickButton.Y)
+            assertEquals(MappedTargetAction.NONE, profile.longPressAction)
+        }
     }
 
     @Test

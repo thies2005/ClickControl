@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.ankiride.bridge.service.externalApplicationWindow
 import com.ankiride.bridge.core.AnkiAction
 import com.ankiride.bridge.core.DiagnosticLogger
 import com.ankiride.bridge.core.LogCategory
@@ -63,40 +64,19 @@ class AnkiAccessibilityBridge {
     var lastFlipTimestampMs: Long = 0L
 
     fun performAnkiAction(service: AccessibilityService, action: AnkiAction, nowMs: Long = System.currentTimeMillis()): Boolean {
-        val ankiWindows = service.windows
-            ?.filter { isAnkiPackage(it.root?.packageName?.toString()) }
-            .orEmpty()
-        val ankiWindow: AccessibilityWindowInfo? = ankiWindows.firstOrNull { it.isActive || it.isFocused }
-            ?: ankiWindows.firstOrNull()
-
-        val ankiRoot: AccessibilityNodeInfo? = ankiWindow?.root
-            ?: service.rootInActiveWindow?.takeIf { isAnkiPackage(it.packageName?.toString()) }
-
-        if (ankiRoot == null && ankiWindow == null) {
-            DiagnosticLogger.warn(LogCategory.ANKI, "Cannot dispatch $action: com.ichi2.anki window not visible on screen")
+        val target = service.externalApplicationWindow(::isAnkiPackage)
+        if (target == null) {
+            DiagnosticLogger.warn(LogCategory.ANKI, "Cannot dispatch $action: no safe AnkiDroid window is visible")
             return false
         }
 
-        if (ankiRoot != null) {
-            val handledByNode = findAndClickButton(ankiRoot, action, nowMs)
-            if (handledByNode) return true
-        }
+        if (findAndClickButton(target.root, action, nowMs, target.bounds.toRect())) return true
 
-        // Layer 3 Fallback: Window-relative geometric tap on AnkiDroid's bottom answer bar
-        if (ankiWindow != null && action != AnkiAction.UNDO && action != AnkiAction.BURY) {
-            if ((nowMs - lastFlipTimestampMs) < FLIP_TO_GRADE_GUARD_MS) {
-                DiagnosticLogger.warn(LogCategory.ANKI, "Bounce Guard (350ms) blocked Layer 3 tap for $action")
-                return false
-            }
-            val bounds = Rect()
-            ankiWindow.getBoundsInScreen(bounds)
-            val tapped = dispatchBottomBarColumnTap(service, bounds, action)
-            if (tapped) {
-                DiagnosticLogger.info(LogCategory.ANKI, "Layer 3 (Geometric Tap) dispatched for $action in bounds=$bounds")
-            } else {
-                DiagnosticLogger.error(LogCategory.ANKI, "Layer 3 (Geometric Tap) failed for $action")
-            }
-            return tapped
+        if (action != AnkiAction.UNDO && action != AnkiAction.BURY &&
+            (nowMs - lastFlipTimestampMs) >= FLIP_TO_GRADE_GUARD_MS &&
+            service.externalApplicationWindow(::isAnkiPackage)?.let { it.id == target.id && it.bounds == target.bounds } == true
+        ) {
+            return dispatchBottomBarColumnTap(service, target.bounds.toRect(), action)
         }
         DiagnosticLogger.warn(LogCategory.ANKI, "Action $action could not find matching AnkiDroid button")
         return false
@@ -105,23 +85,24 @@ class AnkiAccessibilityBridge {
     fun findAndClickButton(
         root: AccessibilityNodeInfo?,
         action: AnkiAction,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        windowBounds: Rect? = null
     ): Boolean {
         if (root == null || !isAnkiPackage(root.packageName?.toString())) return false
         if (root.isPassword) return false
 
         return when (action) {
             AnkiAction.FLIP_CARD -> {
-                val flipped = clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, action)
+                val flipped = clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, action, windowBounds)
                 if (flipped) lastFlipTimestampMs = nowMs
                 flipped
             }
-            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, EASE_1_IDS, EASE_1_TEXTS, action, nowMs)
-            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, EASE_2_IDS, EASE_2_TEXTS, action, nowMs)
-            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, EASE_3_IDS, EASE_3_TEXTS, action, nowMs)
-            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASE_4_IDS, EASE_4_TEXTS, action, nowMs)
-            AnkiAction.UNDO -> clickByIdsOrText(root, UNDO_IDS, UNDO_TEXTS, action)
-            AnkiAction.BURY -> clickByIdsOrText(root, BURY_IDS, BURY_TEXTS, action)
+            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, EASE_1_IDS, EASE_1_TEXTS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, EASE_2_IDS, EASE_2_TEXTS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, EASE_3_IDS, EASE_3_TEXTS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASE_4_IDS, EASE_4_TEXTS, action, nowMs, windowBounds)
+            AnkiAction.UNDO -> clickByIdsOrText(root, UNDO_IDS, UNDO_TEXTS, action, windowBounds)
+            AnkiAction.BURY -> clickByIdsOrText(root, BURY_IDS, BURY_TEXTS, action, windowBounds)
         }
     }
 
@@ -130,9 +111,10 @@ class AnkiAccessibilityBridge {
         easeIds: List<String>,
         easeTexts: List<String>,
         action: AnkiAction,
-        nowMs: Long
+        nowMs: Long,
+        windowBounds: Rect?
     ): Boolean {
-        if (clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, AnkiAction.FLIP_CARD)) {
+        if (clickByIdsOrText(root, SHOW_ANSWER_IDS, SHOW_ANSWER_TEXTS, AnkiAction.FLIP_CARD, windowBounds)) {
             lastFlipTimestampMs = nowMs
             DiagnosticLogger.info(LogCategory.ANKI, "Flipped card via Show Answer (armed 350ms bounce guard)")
             return true
@@ -141,19 +123,20 @@ class AnkiAccessibilityBridge {
             DiagnosticLogger.warn(LogCategory.ANKI, "Bounce Guard (350ms) blocked accidental double-press for $action")
             return false
         }
-        return clickByIdsOrText(root, easeIds, easeTexts, action)
+        return clickByIdsOrText(root, easeIds, easeTexts, action, windowBounds)
     }
 
     private fun clickByIdsOrText(
         root: AccessibilityNodeInfo,
         viewIds: List<String>,
         fallbackTexts: List<String>,
-        action: AnkiAction
+        action: AnkiAction,
+        windowBounds: Rect?
     ): Boolean {
         for (id in viewIds) {
             val nodes = root.findAccessibilityNodeInfosByViewId(id) ?: continue
             for (node in nodes) {
-                if (!node.isPassword && node.isVisibleToUser && clickNodeOrParent(node)) {
+                if (!node.isPassword && node.isVisibleToUser && clickNodeOrParent(node, root.windowId, windowBounds)) {
                     DiagnosticLogger.info(LogCategory.ANKI, "Layer 1 (ViewId '$id') clicked for $action")
                     return true
                 }
@@ -162,7 +145,7 @@ class AnkiAccessibilityBridge {
         for (text in fallbackTexts) {
             val nodes = root.findAccessibilityNodeInfosByText(text) ?: continue
             for (node in nodes) {
-                if (!node.isPassword && node.isVisibleToUser && clickNodeOrParent(node)) {
+                if (!node.isPassword && node.isVisibleToUser && clickNodeOrParent(node, root.windowId, windowBounds)) {
                     DiagnosticLogger.info(LogCategory.ANKI, "Layer 2 (Text '$text') clicked for $action")
                     return true
                 }
@@ -171,11 +154,17 @@ class AnkiAccessibilityBridge {
         return false
     }
 
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo, windowId: Int, windowBounds: Rect?): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
         while (current != null && depth < 5) {
-            if (current.isPassword) return false
+            if (current.isPassword || current.windowId != windowId ||
+                !isAnkiPackage(current.packageName?.toString())) return false
+            if (windowBounds != null) {
+                val bounds = Rect()
+                current.getBoundsInScreen(bounds)
+                if (bounds.isEmpty || !windowBounds.contains(bounds)) return false
+            }
             if (current.isClickable && current.isEnabled) {
                 return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }

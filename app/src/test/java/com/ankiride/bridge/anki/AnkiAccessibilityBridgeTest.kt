@@ -5,7 +5,13 @@ import com.ankiride.bridge.core.DiagnosticLogger
 import com.ankiride.bridge.core.LogCategory
 import com.ankiride.bridge.core.LogLevel
 import org.junit.Assert.assertEquals
+import com.ankiride.bridge.core.AnkiDroidDeliveryMode
+import com.ankiride.bridge.core.AppConfiguration
+import com.ankiride.bridge.service.ExternalWindow
+import com.ankiride.bridge.service.WindowBounds
+import com.ankiride.bridge.service.selectExternalWindow
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -82,6 +88,29 @@ class AnkiAccessibilityBridgeTest {
         assertEquals(10, info.learnCount)
         assertEquals(15, info.reviewCount)
         assertEquals(30, info.totalDue)
+    }
+
+    @Test
+    fun splitScreenSelectsAnkiOnlyWhenItsBoundsExcludeMyWhoosh() {
+        val ride = ExternalWindow(1, "com.mywhoosh.whooshgame", WindowBounds(0, 0, 600, 400), 1, true)
+        val study = ExternalWindow(2, "com.ichi2.anki", WindowBounds(0, 410, 600, 800), 0, false)
+        assertEquals(study, selectExternalWindow(listOf(ride, study)) { it == "com.ichi2.anki" })
+        assertNull(selectExternalWindow(listOf(ride)) { true })
+        assertNull(selectExternalWindow(listOf(ride, study.copy(bounds = WindowBounds(0, 350, 600, 800)))) { it == "com.ichi2.anki" })
+        assertNull(selectExternalWindow(listOf(study, ride.copy(packageName = null, bounds = study.bounds))) { true })
+    }
+
+    @Test
+    fun nativeDeliveryDispatchesWithAccessibilityOffAndDisablesUndo() {
+        val received = mutableListOf<AnkiAction>()
+        val dispatcher = AnkiActionDispatcherImpl(
+            configSupplier = { AppConfiguration(ankiDroidDeliveryMode = AnkiDroidDeliveryMode.NATIVE_VIEWER) },
+            nativeDispatcher = { received.add(it) },
+            serviceProvider = { error("Native delivery must not access the service") }
+        )
+        assertTrue(dispatcher.dispatch(AnkiAction.FLIP_OR_GOOD))
+        assertFalse(dispatcher.dispatch(AnkiAction.UNDO))
+        assertEquals(listOf(AnkiAction.FLIP_OR_GOOD), received)
     }
 
     @Test

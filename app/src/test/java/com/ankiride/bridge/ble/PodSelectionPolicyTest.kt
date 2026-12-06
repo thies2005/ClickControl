@@ -5,6 +5,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PodSelectionPolicyTest {
+    @Test
+    fun freshConfigurationIgnoresLeftClickV2UnlessBothControllersAreEnabled() {
+        val default = AppConfiguration()
+        assertEquals(PodAssignment.RIGHT_CONTROLLER_ONLY, default.podAssignment)
+        assertEquals(PodSelectionPolicy.Side.RIGHT, PodSelectionPolicy.sideFor("right", 0x0A, default))
+        assertNull(PodSelectionPolicy.sideFor("left", 0x0B, default))
+        assertEquals(PodSelectionPolicy.Side.LEFT,
+            PodSelectionPolicy.sideFor("left", 0x0B, default.copy(podAssignment = PodAssignment.BOTH_CONTROLLERS)))
+    }
+
     @Test fun rightControllerOnlyRejectsLeftAndUnidentifiedUnlessPinnedRight() {
         val config = AppConfiguration(podAssignment = PodAssignment.RIGHT_CONTROLLER_ONLY)
         assertNull(PodSelectionPolicy.sideFor("left", 0x08, config))

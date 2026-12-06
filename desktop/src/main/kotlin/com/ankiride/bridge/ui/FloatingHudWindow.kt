@@ -2,6 +2,7 @@ package com.ankiride.bridge.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -36,6 +37,7 @@ fun FloatingHudDesktopWindow(
     bleState: BleConnectionState,
     presetName: String,
     lastActionText: String,
+    onCyclePreset: () -> Unit,
     onClose: () -> Unit
 ) {
     if (!enabled) return
@@ -61,7 +63,7 @@ fun FloatingHudDesktopWindow(
             else -> UbuntuColors.Error
         }
         Surface(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().clickable(onClickLabel = "Switch to next preset", onClick = onCyclePreset),
             shape = RoundedCornerShape(24.dp),
             color = Color(0xEE242424),
             border = BorderStroke(1.dp, UbuntuColors.Border)

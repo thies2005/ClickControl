@@ -208,6 +208,8 @@ enum class MappedTargetAction(
     }
 }
 
+enum class AnkiDroidDeliveryMode { ACCESSIBILITY_APP, NATIVE_VIEWER }
+
 enum class AnkiTarget { ANKIDROID, ANKICONNECT, ANKIWEB }
 
 data class PresetBindingKey(val button: ClickButton, val pressType: PressType)
@@ -386,7 +388,7 @@ data class AppConfiguration(
     val activePresetId: String? = null,
     val defaultPresetId: String? = null,
     val myWhooshLocation: MyWhooshLocation = MyWhooshLocation.ON_THIS_DEVICE,
-    val podAssignment: PodAssignment = PodAssignment.SINGLE_CONTROLLER,
+    val podAssignment: PodAssignment = PodAssignment.RIGHT_CONTROLLER_ONLY,
     val autoStartOnControllerWake: Boolean = true,
     val startMinimizedToTray: Boolean = false,
     // Optional Floating Mini HUD Pill (strictly OFF by default)
@@ -401,14 +403,15 @@ data class AppConfiguration(
     // the pod has stayed silent for twice this long (0 disables the whole check). Desktop: periodic
     // left-pod reconnect interval in two-controller mode (0 disables it).
     val leftPodAutoReconnectSec: Int = 55,
-    // Right Click v2 (0x0A) volatile 0x18 idle-reboot interval in seconds (0 = disabled by default until HIL verified).
+    // Right Click v2 (0x0A) volatile 0x18 idle-reboot interval in seconds (0 = allow sleep).
     val rightPodIdleRebootSec: Int = com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
     val openBikeServerPort: Int = 21587,
     val useMyShiftTouchFallbackWhenNoClient: Boolean = false,
     val pinnedRightPodMac: String? = null,
     val pinnedLeftPodMac: String? = null,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    val dynamicColorEnabled: Boolean = true
+    val dynamicColorEnabled: Boolean = true,
+    val ankiDroidDeliveryMode: AnkiDroidDeliveryMode = AnkiDroidDeliveryMode.ACCESSIBILITY_APP
 )
 
 interface ClickBleController {

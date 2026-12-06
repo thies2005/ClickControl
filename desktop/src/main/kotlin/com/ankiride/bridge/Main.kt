@@ -311,6 +311,7 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
         val bleController = remember { DesktopZwiftBleController() }
 
         val bleState by bleController.connectionState.collectAsState()
+        val podBattery by bleController.podBattery.collectAsState()
         val bleWorkerError by bleController.lastWorkerError.collectAsState()
         val connectedRightMac by bleController.connectedRightMac.collectAsState()
         val connectedLeftMac by bleController.connectedLeftMac.collectAsState()
@@ -494,15 +495,9 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
                         bleWorkerError = bleWorkerError,
                         lastRoutedActionLabel = lastActionText,
                         onMinimize = { mainWindowState.isMinimized = true },
-                        onEnsureBridgeStarted = {
-                            if (!isBridgeRunning) {
-                                toggleBridge()
-                            } else {
-                                syncOpenBikeServer(true, config)
-                            }
-                        },
                         onPresetDirtyChange = { presetDirty = it },
                         discoveredAddresses = discoveredAddresses,
+                        podBattery = podBattery,
                         onSimulateGesture = { button, pressType ->
                             bleController.emitSimulatedGesture(button, pressType)
                         },
@@ -534,6 +529,12 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
             bleState = bleState,
             presetName = PresetStore.activePresetName(config),
             lastActionText = lastActionText,
+            onCyclePreset = {
+                if (config.presets.size > 1) {
+                    val index = config.presets.indexOfFirst { it.id == PresetStore.active(config)?.id }
+                    updateConfig(config.copy(activePresetId = config.presets[(index + 1) % config.presets.size].id))
+                }
+            },
             onClose = {
                 updateConfig(config.copy(floatingHudPillEnabled = false))
             }

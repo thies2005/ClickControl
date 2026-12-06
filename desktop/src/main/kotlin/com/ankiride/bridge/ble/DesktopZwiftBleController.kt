@@ -159,7 +159,18 @@ class DesktopZwiftBleController(
                 var process: Process? = null
                 var stderrJob: Job? = null
                 try {
-                    val nativeBinary = findNativeWorkerBinary()?.takeIf { supportsSideProtocol(it) }
+                    val nativeBinary = findNativeWorkerBinary()?.let { binary ->
+                        if (supportsSideProtocol(binary)) {
+                            binary
+                        } else {
+                            DiagnosticLogger.info(
+                                LogCategory.BLE,
+                                "Ignoring BLE worker binary that speaks an older worker protocol " +
+                                    "(${binary.absolutePath}); using zwift_ble_worker.py instead"
+                            )
+                            null
+                        }
+                    }
                     val command: MutableList<String>
 
                     val podModeArg = when (currentConfig.podAssignment) {
@@ -255,7 +266,9 @@ class DesktopZwiftBleController(
                     val exitCode = proc.waitFor()
                     if (!isActive || !isRunningBridge) break
 
+                    clearRightRefreshes()
                     podActiveMasks.clear()
+                    _podBattery.value = emptyMap()
                     gestureEngine.reset()
                     synchronized(currentButtonMapLock) { ClickButton.entries.forEach { currentButtonMap[it] = false } }
                     _connectedRightMac.value = null
@@ -292,6 +305,15 @@ class DesktopZwiftBleController(
         }
     }
 
+    private val rightRefreshes = ConcurrentHashMap<String, Job>()
+
+    @Synchronized
+    private fun clearRightRefreshes() {
+        rightRefreshes.values.forEach { it.cancel() }
+        rightRefreshes.clear()
+    }
+
+    @Synchronized
     private fun parseWorkerLine(line: String) {
         if (line.isBlank()) return
 
@@ -299,9 +321,21 @@ class DesktopZwiftBleController(
             line.startsWith("STATE ") -> {
                 val parts = line.removePrefix("STATE ").trim().split(" ")
                 val stateName = parts.getOrNull(0) ?: return
-                val mac = parts.getOrNull(1)
+                val mac = parts.getOrNull(1)?.uppercase()
 
                 when (stateName) {
+                    "REFRESHING_RIGHT" -> {
+                        if (mac == null || _connectedRightMac.value != mac) return
+                        rightRefreshes.remove(mac)?.cancel()
+                        rightRefreshes[mac] = scope.launch {
+                            delay(4_000)
+                            synchronized(this@DesktopZwiftBleController) {
+                                if (rightRefreshes.remove(mac, coroutineContext[Job])) {
+                                    parseWorkerLine("STATE DISCONNECTED $mac")
+                                }
+                            }
+                        }
+                    }
                     "SCANNING" -> {
                         if (_connectedRightMac.value == null && _connectedLeftMac.value == null) _connectionState.value = BleConnectionState.SCANNING
                     }
@@ -312,15 +346,18 @@ class DesktopZwiftBleController(
                         }
                     }
                     "CONNECTING" -> {
-                        _connectionState.value = BleConnectionState.CONNECTING
+                        if (!rightRefreshes.containsKey(mac.orEmpty())) _connectionState.value = BleConnectionState.CONNECTING
                     }
                     "HANDSHAKING" -> {
-                        _connectionState.value = BleConnectionState.HANDSHAKING
+                        if (!rightRefreshes.containsKey(mac.orEmpty())) _connectionState.value = BleConnectionState.HANDSHAKING
                     }
                     "CONNECTED_RIGHT", "CONNECTED_LEFT" -> {
                         if (mac == null) return
                         _lastWorkerError.value = null
-                        if (stateName == "CONNECTED_RIGHT") _connectedRightMac.value = mac else _connectedLeftMac.value = mac
+                        if (stateName == "CONNECTED_RIGHT") {
+                            rightRefreshes.remove(mac)?.cancel()
+                            _connectedRightMac.value = mac
+                        } else _connectedLeftMac.value = mac
                         _connectionState.value = if (_connectedRightMac.value != null && _connectedLeftMac.value != null)
                             BleConnectionState.CONNECTED_BOTH_PODS else if (_connectedRightMac.value != null) BleConnectionState.CONNECTED_RIGHT_ONLY else BleConnectionState.CONNECTED_LEFT_ONLY
                     }
@@ -339,6 +376,7 @@ class DesktopZwiftBleController(
                         DiagnosticLogger.info(LogCategory.BLE, "Connected to both pods (active: $mac)")
                     }
                     "DISCONNECTED" -> {
+                        if (rightRefreshes.containsKey(mac.orEmpty())) return
                         if (mac != null) {
                             podActiveMasks.remove(mac)
                             _podBattery.update { it - mac }
@@ -351,7 +389,9 @@ class DesktopZwiftBleController(
                             }
                             updateCurrentButtonsAndProcess()
                         }
-                        if (_connectedRightMac.value != null) {
+                        if (_connectedRightMac.value != null && _connectedLeftMac.value != null) {
+                            _connectionState.value = BleConnectionState.CONNECTED_BOTH_PODS
+                        } else if (_connectedRightMac.value != null) {
                             _connectionState.value = BleConnectionState.CONNECTED_RIGHT_ONLY
                         } else if (_connectedLeftMac.value != null) {
                             _connectionState.value = BleConnectionState.CONNECTED_LEFT_ONLY
@@ -373,7 +413,7 @@ class DesktopZwiftBleController(
             line.startsWith("PACKET ") -> {
                 val parts = line.removePrefix("PACKET ").trim().split(" ")
                 if (parts.size >= 2) {
-                    val mac = parts[0]
+                    val mac = parts[0].uppercase()
                     val hex = parts[1]
                     val bytes = hexStringToByteArray(hex)
                     if (bytes.isNotEmpty()) {
@@ -386,7 +426,7 @@ class DesktopZwiftBleController(
                 // `BATTERY <mac> <percent> <notify|gatt>`: a level the Python worker read from the battery
                 // characteristic, which never arrives as a notification.
                 val parts = line.removePrefix("BATTERY ").trim().split(" ")
-                val mac = parts.getOrNull(0)
+                val mac = parts.getOrNull(0)?.uppercase()
                 val percent = parts.getOrNull(1)?.toIntOrNull()
                 val known = mac != null && (
                     _connectedRightMac.value.equals(mac, ignoreCase = true) ||
@@ -399,7 +439,7 @@ class DesktopZwiftBleController(
 
             line.startsWith("RESET ") -> {
                 val parts = line.removePrefix("RESET ").trim().split(" ", limit = 2)
-                val mac = parts.getOrNull(0)
+                val mac = parts.getOrNull(0)?.uppercase()
                 val reason = parts.getOrNull(1) ?: "worker_reset"
                 if (mac != null) {
                     podActiveMasks.remove(mac)
@@ -517,6 +557,7 @@ class DesktopZwiftBleController(
         }
         workerProcess = null
 
+        clearRightRefreshes()
         podActiveMasks.clear()
         gestureEngine.reset()
         lastLoggedPayloadHex.clear()
@@ -587,7 +628,7 @@ class DesktopZwiftBleController(
             if (!process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS)) {
                 false
             } else {
-                process.exitValue() == 0 && process.inputStream.bufferedReader().use { it.readText().trim() } == "CLICKCONTROL_BLE_PROTOCOL_4"
+                process.exitValue() == 0 && process.inputStream.bufferedReader().use { it.readText().trim() } == "CLICKCONTROL_BLE_PROTOCOL_6"
             }
         } catch (_: Exception) {
             false

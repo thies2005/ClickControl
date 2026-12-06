@@ -3,7 +3,6 @@ package com.ankiride.bridge.service
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
-import android.view.WindowManager
 import com.ankiride.bridge.core.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -121,26 +120,27 @@ object AndroidGenericInputDispatcher : GenericInputDispatcher {
                     DiagnosticLogger.warn(LogCategory.ROUTER, "Touch action requires the Android accessibility service")
                     continue
                 }
-                if (!item.config.targetPackage.isNullOrBlank()) {
-                    val activePackage = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
-                    if (!shouldAllowTouchAction(item.config, activePackage)) {
-                        continue
-                    }
-                }
                 inFlight.set(true)
                 try {
-                    val metrics = android.util.DisplayMetrics()
-                    @Suppress("DEPRECATION")
-                    (service.getSystemService(android.content.Context.WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(metrics)
+                    val window = service.externalApplicationWindow { pkg ->
+                        pkg != service.packageName &&
+                            (item.config.targetPackage.isNullOrBlank() ||
+                                ForegroundTargetGuard.matchesPackageTarget(item.config.targetPackage, pkg))
+                    } ?: continue
                     if (!isItemValid(item)) continue
+                    val bounds = window.bounds
+                    if (bounds.width() < 2 || bounds.height() < 2) continue
                     val completed = if (item.action == MappedTargetAction.SCREEN_CLICK) {
-                        val x = (item.config.left + item.config.width / 2) * (metrics.widthPixels - 1)
-                        val y = (item.config.top + item.config.height / 2) * (metrics.heightPixels - 1)
+                        val x = bounds.left + (item.config.left + item.config.width / 2) * (bounds.width() - 1)
+                        val y = bounds.top + (item.config.top + item.config.height / 2) * (bounds.height() - 1)
                         val path = Path().apply { moveTo(x, y) }
                         dispatchGestureStroke(service, path, 75)
                     } else {
-                        val seg = computeSwipeSegment(item.config, metrics.widthPixels, metrics.heightPixels)
-                        val path = Path().apply { moveTo(seg.startX, seg.startY); lineTo(seg.endX, seg.endY) }
+                        val seg = computeSwipeSegment(item.config, bounds.width(), bounds.height())
+                        val path = Path().apply {
+                            moveTo(bounds.left + seg.startX, bounds.top + seg.startY)
+                            lineTo(bounds.left + seg.endX, bounds.top + seg.endY)
+                        }
                         dispatchGestureStroke(service, path, 220)
                     }
                     if (!completed) DiagnosticLogger.warn(LogCategory.ROUTER, "${item.action.displayLabel(PlatformKind.ANDROID)} failed or was cancelled")

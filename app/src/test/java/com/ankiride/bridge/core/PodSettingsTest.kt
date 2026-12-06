@@ -5,7 +5,7 @@ import org.junit.Test
 
 class PodSettingsTest {
     @Test fun newAndLegacySettingsMigrateSafely() {
-        assertEquals(PodAssignment.SINGLE_CONTROLLER, ButtonMappingStore.podSettingsFrom(emptyMap<String, Any>()).first)
+        assertEquals(PodAssignment.RIGHT_CONTROLLER_ONLY, ButtonMappingStore.podSettingsFrom(emptyMap<String, Any>()).first)
         assertEquals(PodAssignment.SINGLE_CONTROLLER, ButtonMappingStore.podSettingsFrom(mapOf("pod_assignment" to "LEGACY_SHARED")).first)
         assertEquals(PodAssignment.RIGHT_CONTROLLER_ONLY, ButtonMappingStore.podSettingsFrom(mapOf("pod_assignment" to "RIGHT_ANKI_ONLY")).first)
         assertEquals(PodAssignment.BOTH_CONTROLLERS, ButtonMappingStore.podSettingsFrom(mapOf("pod_assignment" to "RIGHT_ANKI_LEFT_BIKE")).first)

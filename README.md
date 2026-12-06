@@ -49,20 +49,11 @@ Existing Android emulator capture and design notes are tracked alongside current
 ## Get started
 
 1. Install a package from [GitHub releases](https://github.com/thies2005/AnkiMywhooshControl/releases), or [build from source](docs/DEVELOPMENT.md). Enable Bluetooth and wake the controllers.
-2. In **Settings**, choose one of three controller connection modes on your active device:
-   - **Right controller only**: ClickControl connects to the right controller, leaving the left controller free for your cycling app.
-   - **Both controllers**: ClickControl owns both left and right controllers (ideal for **Ride + Anki**).
-   - **Any single controller (auto-connect)**: Connects to whichever single controller wakes up first (useful if you use one Click unit for presentations or reading).
-   Pin a verified Bluetooth address in **Settings** if your hardware does not advertise its side clearly. Never connect the same controller to two devices at once.
-3. In **Presets**, pick a starter template from **New from template**:
-   - **Presentations** / **Presentations (Swipe)**
-   - **Document Scrolling**
-   - **Anki Desktop** (Desktop) / **AnkiDroid** (Android)
-   - **AnkiWeb (Browser)**
-   - **Ride + Anki**
-   - **Blank**
+2. ClickControl starts with the Right lettered controller. Enable **Two-Controller Mode** in **Settings** to use the Left arrow controller too. The Left controller needs a Zwift unlock about every 24 hours or short automatic reconnects. Use **Any Single Controller** for Click v1 or an optional pinned controller.
+3. Choose a starter preset on **Control**. Use **+ Custom Preset** to start with empty bindings or **New from template** in the editor to add another starter.
 4. For **Anki Desktop**: run Anki with AnkiConnect (`127.0.0.1:8765` locally, or your laptop's private LAN IPv4 address when using **Desktop Anki (LAN)** from Android). For **AnkiWeb (Browser)**: keep `ankiweb.net` active in your browser on desktop, or enable the ClickControl accessibility service on Android. Note that **Undo** is unavailable on AnkiWeb.
-5. Open **Control**, verify your active preset and target, and connect.
+5. For **AnkiDroid**, enable the ClickControl Accessibility Service for the official app, or select **Built-In Viewer** in **Settings** and grant AnkiDroid database access.
+6. Open **Control**, verify your active preset and target, and connect.
 
 For detailed walkthroughs see [Setup](docs/SETUP.md), [Input actions](docs/INPUT_ACTIONS.md), and [Wayland setup](docs/WAYLAND.md); for builds and tests see [Development](docs/DEVELOPMENT.md).
 

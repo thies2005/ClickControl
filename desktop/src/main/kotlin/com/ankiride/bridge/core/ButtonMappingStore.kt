@@ -75,7 +75,7 @@ object ButtonMappingStore {
         val config = AppConfiguration(
             defaultPresetId = props.getProperty(KEY_DEFAULT_PRESET_ID)?.takeIf { it.isNotBlank() },
             podAssignment = PodAssignment.fromStoredName(props.getProperty(KEY_ASSIGNMENT))
-                ?: PodAssignment.SINGLE_CONTROLLER,
+                ?: PodAssignment.RIGHT_CONTROLLER_ONLY,
             autoStartOnControllerWake = props.getProperty(KEY_AUTO_START, "true").toBoolean(),
             startMinimizedToTray = props.getProperty(KEY_START_MINIMIZED, "false").toBoolean(),
             floatingHudPillEnabled = props.getProperty(KEY_FLOATING_HUD, "false").toBoolean(),
@@ -187,7 +187,7 @@ object ButtonMappingStore {
                 presets = saved?.first ?: emptyList(),
                 activePresetId = saved?.second,
                 defaultPresetId = prefs.get(KEY_DEFAULT_PRESET_ID, null)?.takeIf { it.isNotBlank() },
-                podAssignment = PodAssignment.fromStoredName(assignmentRaw) ?: PodAssignment.SINGLE_CONTROLLER,
+                podAssignment = PodAssignment.fromStoredName(assignmentRaw) ?: PodAssignment.RIGHT_CONTROLLER_ONLY,
                 autoStartOnControllerWake = prefs.getBoolean(KEY_AUTO_START, true),
                 startMinimizedToTray = prefs.getBoolean(KEY_START_MINIMIZED, false),
                 floatingHudPillEnabled = prefs.getBoolean(KEY_FLOATING_HUD, false),

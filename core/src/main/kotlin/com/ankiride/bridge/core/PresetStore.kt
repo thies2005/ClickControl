@@ -4,17 +4,20 @@ import java.util.Base64
 import java.util.UUID
 
 enum class PresetTemplate(val label: String, val description: String) {
-    PRESENTATION("Presentations", "Next and previous slide, start slideshow, and blank screen"),
-    DOCUMENT_SCROLL("Scrolling & Reading", "Smooth hold-to-scroll up and down for web pages and documents"),
+    PRESENTATION("Presentations", "Next and previous slide, start slideshow, and exit"),
+    DOCUMENT_SCROLL("Document Scrolling", "Smooth hold-to-scroll for web pages and documents"),
     ANKI_LOCAL("Anki", "Flip, grade (Again, Hard, Good, Easy), and undo cards"),
+    ANKI_LAN("Anki Desktop (LAN)", "Study with AnkiConnect on your desktop"),
     ANKI_WEB("AnkiWeb", "Study flashcards directly in your web browser"),
-    MYWHOOSH_SHIFTING("MyWhoosh Shifting", "Virtual gears, camera angles, and HUD for MyWhoosh"),
-    RIDE_WEB_SLIDES("Ride + Reading & Slides", "Shift gears in MyWhoosh while scrolling docs or advancing slides"),
+    MYWHOOSH_SHIFTING("Ride Only", "Virtual gears, camera angles, and HUD for MyWhoosh"),
+    RIDE_WEB_SLIDES("Ride + Docs", "Shift gears in MyWhoosh while scrolling documents"),
     RIDE_AND_ANKI("Ride + Anki", "Anki flashcards on one hand, MyWhoosh shifting on the other"),
-    BLANK("Custom (Blank)", "Start with an empty button layout");
+    BLANK("Custom Preset", "Start with an empty button layout");
 
     fun displayName(capabilities: PlatformCapabilities): String = when (this) {
         ANKI_LOCAL -> if (capabilities.platform == PlatformKind.DESKTOP) "Anki Desktop" else "AnkiDroid"
+        RIDE_AND_ANKI -> if (capabilities.platform == PlatformKind.ANDROID) "Ride + AnkiDroid" else label
+        MYWHOOSH_SHIFTING -> if (capabilities.platform == PlatformKind.ANDROID) "Ride Only (MyWhoosh)" else "Ride Only (Phone)"
         PRESENTATION -> if (capabilities.platform == PlatformKind.ANDROID) "Presentations (Swipe)" else "Presentations"
         else -> label
     }
@@ -161,9 +164,9 @@ object PresetStore {
         val singleKey = PresetBindingKey(canonical, PressType.SINGLE_CLICK)
         val longKey = PresetBindingKey(canonical, PressType.LONG_PRESS)
         val doubleKey = PresetBindingKey(canonical, PressType.DOUBLE_TAP)
-        val singleAction = preset.bindings[singleKey] ?: MappedTargetAction.NONE
-        val longAction = preset.bindings[longKey] ?: MappedTargetAction.NONE
-        val doubleAction = preset.bindings[doubleKey] ?: MappedTargetAction.NONE
+        val singleAction = effectiveAction(preset, singleKey, config)
+        val longAction = effectiveAction(preset, longKey, config)
+        val doubleAction = effectiveAction(preset, doubleKey, config)
         val singleConfig = preset.inputConfigs[singleKey]
         val repeatEnabled = singleAction.isGenericInput &&
             singleConfig != null &&
@@ -229,178 +232,185 @@ object PresetStore {
             bindings[PresetBindingKey(button.canonicalButton, press)] = action
         }
 
+        val single = PressType.SINGLE_CLICK
+        val long = PressType.LONG_PRESS
+        val plus = ClickButton.SHIFT_UP_RIGHT
+        val desktop = capabilities.platform == PlatformKind.DESKTOP
+        fun key(button: ClickButton, key: PortableKey, press: PressType = single, repeat: Boolean = false) =
+            setGeneric(button, press, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = key, repeatWhileHeld = repeat))
+
+        fun scroll(button: ClickButton, direction: ScrollDirection, press: PressType = single, repeat: Boolean = false, amount: Int = 4) =
+            setGeneric(button, press, MappedTargetAction.SCREEN_SCROLL, InputConfig(
+                left = 0.2f, top = 0.2f, width = 0.6f, height = 0.6f,
+                scrollDirection = direction, scrollAmount = amount, repeatWhileHeld = repeat
+            ))
+
+        fun docs(ride: Boolean) {
+            val vertical = listOf(ClickButton.Y, ClickButton.UP) to listOf(ClickButton.B, ClickButton.DOWN)
+            vertical.first.forEach { if (desktop) key(it, PortableKey.UP, repeat = true) else scroll(it, ScrollDirection.UP, repeat = true) }
+            vertical.second.forEach { if (desktop) key(it, PortableKey.DOWN, repeat = true) else scroll(it, ScrollDirection.DOWN, repeat = true) }
+            (listOf(ClickButton.LEFT) + listOfNotNull(ClickButton.Z.takeUnless { ride })).forEach {
+                if (desktop) key(it, PortableKey.LEFT, repeat = true) else scroll(it, ScrollDirection.LEFT)
+            }
+            (listOf(ClickButton.RIGHT) + listOfNotNull(ClickButton.A.takeUnless { ride })).forEach {
+                if (desktop) key(it, PortableKey.RIGHT, repeat = true) else scroll(it, ScrollDirection.RIGHT)
+            }
+            if (ride) {
+                setAction(ClickButton.Z, single, MappedTargetAction.MW_SHIFT_DOWN)
+                setAction(ClickButton.A, single, MappedTargetAction.MW_SHIFT_UP)
+                setAction(plus, single, MappedTargetAction.MW_CAMERA)
+                setAction(ClickButton.SHIFT_DOWN_LEFT, single, MappedTargetAction.MW_SHIFT_DOWN)
+            } else if (desktop) {
+                key(plus, PortableKey.PAGE_DOWN)
+                key(plus, PortableKey.HOME, long)
+                key(ClickButton.SHIFT_DOWN_LEFT, PortableKey.HOME)
+            } else {
+                scroll(plus, ScrollDirection.DOWN, amount = 8)
+                scroll(plus, ScrollDirection.UP, long, amount = 8)
+                scroll(ClickButton.SHIFT_DOWN_LEFT, ScrollDirection.UP, amount = 8)
+            }
+        }
+
         val target = when (template) {
             PresetTemplate.PRESENTATION -> {
-                if (capabilities.platform == PlatformKind.DESKTOP) {
-                    setGeneric(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.RIGHT))
-                    setGeneric(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_DOWN))
-                    setGeneric(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.LEFT))
-                    setGeneric(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.B))
-                    setGeneric(ClickButton.Y, PressType.LONG_PRESS, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.ESCAPE))
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.F5))
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.HOME))
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.RIGHT))
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.LEFT))
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_UP))
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_DOWN))
-                    setGeneric(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.ESCAPE))
+                for ((button, direction) in listOf(
+                    ClickButton.Z to ScrollDirection.LEFT, ClickButton.LEFT to ScrollDirection.LEFT,
+                    ClickButton.A to ScrollDirection.RIGHT, ClickButton.RIGHT to ScrollDirection.RIGHT,
+                    ClickButton.Y to ScrollDirection.UP, ClickButton.UP to ScrollDirection.UP,
+                    ClickButton.B to ScrollDirection.DOWN, ClickButton.DOWN to ScrollDirection.DOWN
+                )) {
+                    if (desktop) key(button, when (direction) {
+                        ScrollDirection.UP -> PortableKey.PAGE_UP
+                        ScrollDirection.DOWN -> PortableKey.PAGE_DOWN
+                        ScrollDirection.LEFT -> PortableKey.LEFT
+                        ScrollDirection.RIGHT -> PortableKey.RIGHT
+                    }) else scroll(button, direction)
+                }
+                if (desktop) {
+                    key(plus, PortableKey.F5)
+                    key(plus, PortableKey.ESCAPE, long)
+                    key(ClickButton.SHIFT_DOWN_LEFT, PortableKey.ESCAPE)
                 } else {
-                    val nextSwipe = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.RIGHT, scrollAmount = 5)
-                    val prevSwipe = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.LEFT, scrollAmount = 5)
-                    val upSwipe = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.UP, scrollAmount = 4)
-                    val downSwipe = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.DOWN, scrollAmount = 4)
-                    setGeneric(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextSwipe)
-                    setGeneric(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextSwipe)
-                    setGeneric(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevSwipe)
-                    setGeneric(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevSwipe)
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextSwipe)
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextSwipe)
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevSwipe)
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, upSwipe)
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, downSwipe)
-                    setGeneric(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevSwipe)
+                    scroll(plus, ScrollDirection.RIGHT)
+                    scroll(ClickButton.SHIFT_DOWN_LEFT, ScrollDirection.LEFT)
                 }
                 capabilities.defaultAnkiTarget
             }
 
-            PresetTemplate.DOCUMENT_SCROLL -> {
-                if (capabilities.platform == PlatformKind.DESKTOP) {
-                    setGeneric(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.UP, scrollAmount = 3, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.DOWN, scrollAmount = 3, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_UP))
-                    setGeneric(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_DOWN))
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.HOME))
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.END))
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.UP, scrollAmount = 3, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.DOWN, scrollAmount = 3, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_UP))
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_DOWN))
-                    setGeneric(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.HOME))
-                } else {
-                    val scrollUp = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.UP, scrollAmount = 4, repeatWhileHeld = true)
-                    val scrollDown = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.DOWN, scrollAmount = 4, repeatWhileHeld = true)
-                    val prevPage = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.LEFT, scrollAmount = 5)
-                    val nextPage = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.RIGHT, scrollAmount = 5)
-                    val bigUp = InputConfig(left = 0.20f, top = 0.15f, width = 0.60f, height = 0.70f, scrollDirection = ScrollDirection.UP, scrollAmount = 8)
-                    val bigDown = InputConfig(left = 0.20f, top = 0.15f, width = 0.60f, height = 0.70f, scrollDirection = ScrollDirection.DOWN, scrollAmount = 8)
-                    setGeneric(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollUp)
-                    setGeneric(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollDown)
-                    setGeneric(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevPage)
-                    setGeneric(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextPage)
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, bigDown)
-                    setGeneric(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS, MappedTargetAction.SCREEN_SCROLL, bigUp)
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollUp)
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollDown)
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevPage)
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextPage)
-                    setGeneric(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, bigUp)
-                }
+            PresetTemplate.DOCUMENT_SCROLL, PresetTemplate.RIDE_WEB_SLIDES -> {
+                docs(template == PresetTemplate.RIDE_WEB_SLIDES)
                 capabilities.defaultAnkiTarget
             }
 
-            PresetTemplate.ANKI_LOCAL, PresetTemplate.ANKI_WEB -> {
-                val includeLocalExtras = template == PresetTemplate.ANKI_LOCAL
-                // Right controller (Y / Z / A / B / +)
-                setAction(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
-                setAction(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_HARD)
-                setAction(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
-                setAction(ClickButton.A, PressType.LONG_PRESS, MappedTargetAction.ANKI_FLIP_OR_EASY)
-                setAction(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
-                setAction(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
-                // Left 4-way arrow controller (^ / < / v / > / -)
-                setAction(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_GOOD)
-                setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
-                setAction(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_HARD)
-                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_OR_EASY)
-                setAction(ClickButton.RIGHT, PressType.LONG_PRESS, MappedTargetAction.ANKI_FLIP_ONLY)
-                if (includeLocalExtras) {
-                    setAction(ClickButton.Y, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.Z, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.B, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.UP, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.LEFT, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.DOWN, PressType.LONG_PRESS, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_UNDO)
-                    setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.LONG_PRESS, MappedTargetAction.ANKI_BURY)
-                } else {
-                    setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.ANKI_FLIP_ONLY)
+            PresetTemplate.ANKI_LOCAL, PresetTemplate.ANKI_LAN, PresetTemplate.ANKI_WEB, PresetTemplate.RIDE_AND_ANKI -> {
+                val ride = template == PresetTemplate.RIDE_AND_ANKI
+                val web = template == PresetTemplate.ANKI_WEB
+                setAction(ClickButton.Y, single, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
+                setAction(ClickButton.B, single, MappedTargetAction.ANKI_FLIP_OR_GOOD)
+                setAction(ClickButton.Z, single, if (ride) MappedTargetAction.MW_SHIFT_DOWN else MappedTargetAction.ANKI_FLIP_OR_HARD)
+                setAction(ClickButton.A, single, if (ride) MappedTargetAction.MW_SHIFT_UP else MappedTargetAction.ANKI_FLIP_OR_EASY)
+                setAction(plus, single, MappedTargetAction.ANKI_FLIP_ONLY)
+                setAction(ClickButton.UP, single, MappedTargetAction.ANKI_FLIP_OR_GOOD)
+                setAction(ClickButton.DOWN, single, MappedTargetAction.ANKI_FLIP_OR_HARD)
+                setAction(ClickButton.LEFT, single, MappedTargetAction.ANKI_FLIP_OR_AGAIN)
+                setAction(ClickButton.RIGHT, single, MappedTargetAction.ANKI_FLIP_OR_EASY)
+                setAction(ClickButton.SHIFT_DOWN_LEFT, single, MappedTargetAction.ANKI_FLIP_ONLY)
+                if (!web) {
+                    setAction(ClickButton.Y, long, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.SHIFT_DOWN_LEFT, single, MappedTargetAction.ANKI_UNDO)
+                    setAction(ClickButton.SHIFT_DOWN_LEFT, long, MappedTargetAction.ANKI_BURY)
                 }
-                if (template == PresetTemplate.ANKI_WEB) AnkiTarget.ANKIWEB else capabilities.defaultAnkiTarget
+                when (template) {
+                    PresetTemplate.ANKI_WEB -> AnkiTarget.ANKIWEB
+                    PresetTemplate.ANKI_LAN -> AnkiTarget.ANKICONNECT
+                    else -> capabilities.defaultAnkiTarget
+                }
             }
 
             PresetTemplate.MYWHOOSH_SHIFTING -> {
-                setAction(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.SHIFT_UP_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.SHIFT_DOWN_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_CAMERA)
-                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_HUD)
-                setAction(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.MW_CAMERA)
-                setAction(ClickButton.Y, PressType.LONG_PRESS, MappedTargetAction.MW_HUD)
-                setAction(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.MW_EMOTE)
-                capabilities.defaultAnkiTarget
-            }
-
-            PresetTemplate.RIDE_WEB_SLIDES -> {
-                if (capabilities.platform == PlatformKind.DESKTOP) {
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.UP, scrollAmount = 5, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, InputConfig(scrollDirection = ScrollDirection.DOWN, scrollAmount = 5, clickAtPointer = true, repeatWhileHeld = true))
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.LEFT))
-                    setGeneric(ClickButton.LEFT, PressType.LONG_PRESS, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_UP))
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.RIGHT))
-                    setGeneric(ClickButton.RIGHT, PressType.LONG_PRESS, MappedTargetAction.KEYBOARD_INPUT, InputConfig(key = PortableKey.PAGE_DOWN))
-                } else {
-                    val scrollUp = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.UP, scrollAmount = 4, repeatWhileHeld = true)
-                    val scrollDown = InputConfig(left = 0.20f, top = 0.20f, width = 0.60f, height = 0.60f, scrollDirection = ScrollDirection.DOWN, scrollAmount = 4, repeatWhileHeld = true)
-                    val prevPage = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.LEFT, scrollAmount = 5)
-                    val nextPage = InputConfig(left = 0.15f, top = 0.25f, width = 0.70f, height = 0.50f, scrollDirection = ScrollDirection.RIGHT, scrollAmount = 5)
-                    setGeneric(ClickButton.UP, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollUp)
-                    setGeneric(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, scrollDown)
-                    setGeneric(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, prevPage)
-                    setGeneric(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.SCREEN_SCROLL, nextPage)
+                for (button in listOf(ClickButton.Y, ClickButton.UP, ClickButton.SHIFT_UP_LEFT)) {
+                    setAction(button, single, MappedTargetAction.MW_SHIFT_UP)
                 }
-                setAction(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.SHIFT_UP_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.A, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_UP)
-                setAction(ClickButton.SHIFT_DOWN_LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.SHIFT_DOWN_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                capabilities.defaultAnkiTarget
-            }
-
-            PresetTemplate.RIDE_AND_ANKI -> {
-                bindings.putAll(standardBindings())
+                for (button in listOf(ClickButton.B, ClickButton.DOWN, ClickButton.SHIFT_DOWN_LEFT, ClickButton.SHIFT_DOWN_RIGHT)) {
+                    setAction(button, single, MappedTargetAction.MW_SHIFT_DOWN)
+                }
+                setAction(ClickButton.Z, single, MappedTargetAction.MW_STEER_LEFT)
+                setAction(ClickButton.LEFT, single, MappedTargetAction.MW_STEER_LEFT)
+                setAction(ClickButton.A, single, MappedTargetAction.MW_STEER_RIGHT)
+                setAction(ClickButton.RIGHT, single, MappedTargetAction.MW_STEER_RIGHT)
+                setAction(plus, single, MappedTargetAction.MW_CAMERA)
+                setAction(plus, long, MappedTargetAction.MW_HUD)
                 capabilities.defaultAnkiTarget
             }
 
             PresetTemplate.BLANK -> capabilities.defaultAnkiTarget
         }
-
-        return blank.copy(ankiTarget = capabilities.normalizeAnkiTarget(target), bindings = bindings, inputConfigs = inputConfigs)
+        val timing = if (desktop && template in setOf(PresetTemplate.DOCUMENT_SCROLL, PresetTemplate.RIDE_WEB_SLIDES))
+            GestureTimingConfig(repeatIntervalMs = 75L) else GestureTimingConfig()
+        return blank.copy(ankiTarget = capabilities.normalizeAnkiTarget(target), bindings = bindings, inputConfigs = inputConfigs, gestureTiming = timing)
     }
+
+    fun templates(capabilities: PlatformCapabilities): List<PresetTemplate> =
+        if (capabilities.platform == PlatformKind.DESKTOP) PresetTemplate.entries.filter { it != PresetTemplate.ANKI_LAN }
+        else PresetTemplate.entries
 
     fun defaultStarterPresets(capabilities: PlatformCapabilities): Pair<List<MappingPreset>, String> {
         val list = listOf(
-            createFromTemplate(PresetTemplate.ANKI_LOCAL, capabilities),
-            createFromTemplate(PresetTemplate.RIDE_AND_ANKI, capabilities),
-            createFromTemplate(PresetTemplate.DOCUMENT_SCROLL, capabilities),
-            createFromTemplate(PresetTemplate.RIDE_WEB_SLIDES, capabilities),
-            createFromTemplate(PresetTemplate.MYWHOOSH_SHIFTING, capabilities),
-            createFromTemplate(PresetTemplate.PRESENTATION, capabilities),
-            createFromTemplate(PresetTemplate.ANKI_WEB, capabilities)
-        )
+            PresetTemplate.MYWHOOSH_SHIFTING,
+            PresetTemplate.ANKI_LOCAL,
+            if (capabilities.platform == PlatformKind.ANDROID) PresetTemplate.ANKI_LAN else PresetTemplate.PRESENTATION,
+            PresetTemplate.DOCUMENT_SCROLL,
+            PresetTemplate.ANKI_WEB,
+            PresetTemplate.RIDE_WEB_SLIDES,
+            PresetTemplate.RIDE_AND_ANKI
+        ).map { createFromTemplate(it, capabilities) }
         return list to list.first().id
+    }
+
+    fun requiresAccessibilityOnAndroid(preset: MappingPreset?, config: AppConfiguration): Boolean {
+        if (preset == null) return false
+        return preset.bindings.values.any {
+            it == MappedTargetAction.SCREEN_SCROLL || it == MappedTargetAction.SCREEN_CLICK ||
+                (it.ankiAction != null && (preset.ankiTarget == AnkiTarget.ANKIWEB ||
+                    (preset.ankiTarget == AnkiTarget.ANKIDROID && config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.ACCESSIBILITY_APP)))
+        }
+    }
+
+    fun effectiveAction(preset: MappingPreset, key: PresetBindingKey, config: AppConfiguration): MappedTargetAction {
+        val action = preset.bindings[key] ?: MappedTargetAction.NONE
+        return if (preset.ankiTarget == AnkiTarget.ANKIDROID &&
+            config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER &&
+            action == MappedTargetAction.ANKI_UNDO
+        ) MappedTargetAction.NONE else action
+    }
+
+    fun targetLabel(preset: MappingPreset, config: AppConfiguration, platform: PlatformKind): String {
+        val actions = preset.bindings.values
+        val targets = buildList {
+            if (actions.any { it.myWhooshAction != null }) {
+                add(if (platform == PlatformKind.DESKTOP) "Phone · OpenBikeControl" else "OpenBikeControl")
+            }
+            if (actions.any { it.ankiAction != null }) add(when (preset.ankiTarget) {
+                AnkiTarget.ANKICONNECT -> "AnkiConnect"
+                AnkiTarget.ANKIWEB -> if (platform == PlatformKind.ANDROID) "AnkiWeb · Accessibility" else "AnkiWeb"
+                AnkiTarget.ANKIDROID -> when (config.ankiDroidDeliveryMode) {
+                    AnkiDroidDeliveryMode.ACCESSIBILITY_APP -> "AnkiDroid · Accessibility"
+                    AnkiDroidDeliveryMode.NATIVE_VIEWER -> "AnkiDroid · Built-In Viewer"
+                }
+            })
+            if (actions.any { it.isGenericInput }) add(when {
+                platform == PlatformKind.ANDROID -> "Accessibility"
+                preset.inputConfigs.values.any { it.key in setOf(PortableKey.UP, PortableKey.DOWN, PortableKey.LEFT, PortableKey.RIGHT) } -> "Arrow Keys"
+                else -> "Desktop Input"
+            })
+        }
+        return targets.joinToString(" + ")
     }
 
     fun newId(): String = UUID.randomUUID().toString()
     fun active(config: AppConfiguration): MappingPreset? = config.presets.firstOrNull { it.id == config.activePresetId } ?: config.presets.firstOrNull()
     fun resolve(config: AppConfiguration, button: ClickButton, press: PressType): MappedTargetAction? =
-        active(config)?.bindings?.get(PresetBindingKey(button.canonicalButton, press)) ?: active(config)?.let { MappedTargetAction.NONE }
+        active(config)?.let { effectiveAction(it, PresetBindingKey(button.canonicalButton, press), config) }
 
     fun activePresetUsesMyWhoosh(config: AppConfiguration): Boolean =
         active(config)?.bindings?.values?.any { it.myWhooshAction != null } == true

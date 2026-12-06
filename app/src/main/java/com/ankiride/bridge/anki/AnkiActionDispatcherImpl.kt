@@ -2,6 +2,7 @@ package com.ankiride.bridge.anki
 
 import android.accessibilityservice.AccessibilityService
 import com.ankiride.bridge.core.AnkiAction
+import com.ankiride.bridge.core.AnkiDroidDeliveryMode
 import com.ankiride.bridge.core.AnkiActionDispatcher
 import com.ankiride.bridge.core.AnkiTarget
 import com.ankiride.bridge.core.AppConfiguration
@@ -18,6 +19,7 @@ class AnkiActionDispatcherImpl(
     private val webBridge: AnkiWebAccessibilityBridge = AnkiWebAccessibilityBridge(),
     private val ankiConnectClient: AnkiConnectClient = AnkiConnectClient(),
     private val configSupplier: () -> AppConfiguration = { AppConfiguration() },
+    private val nativeDispatcher: (AnkiAction) -> Boolean = { NativeAnkiSessionController.dispatch(it) },
     private val serviceProvider: () -> AccessibilityService?
 ) : AnkiActionDispatcher {
 
@@ -55,6 +57,9 @@ class AnkiActionDispatcherImpl(
                 webBridge.performAnkiWebAction(service, action)
             }
             AnkiTarget.ANKIDROID -> {
+                if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
+                    return action != AnkiAction.UNDO && nativeDispatcher(action)
+                }
                 val service = serviceProvider() ?: run {
                     DiagnosticLogger.warn(LogCategory.ANKI, "AnkiDroid control requires ClickControl Accessibility Service enabled in Android Settings")
                     return false

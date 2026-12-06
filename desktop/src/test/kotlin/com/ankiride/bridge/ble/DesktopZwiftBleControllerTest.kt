@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,35 @@ class DesktopZwiftBleControllerTest {
     fun tearDown() {
         controller.disconnect()
         testScope.cancel()
+    }
+
+    @Test
+    fun plannedRightRefreshKeepsConnectionAndBatteryUntilTimeoutOrReconnect() = runTest {
+        val ble = DesktopZwiftBleController(scope = this)
+        val parse = DesktopZwiftBleController::class.java.getDeclaredMethod("parseWorkerLine", String::class.java).apply {
+            isAccessible = true
+        }
+        val mac = "02:00:00:00:00:AB"
+        val lower = mac.lowercase()
+        fun state(text: String) { parse.invoke(ble, text) }
+
+        state("STATE CONNECTED_RIGHT $mac")
+        state("BATTERY $lower 76 gatt")
+        state("STATE REFRESHING_RIGHT $lower")
+        state("STATE DISCONNECTED $mac")
+        state("STATE SCANNING")
+        state("STATE HANDSHAKING $lower")
+        assertEquals(BleConnectionState.CONNECTED_RIGHT_ONLY, ble.connectionState.value)
+        assertEquals(76, ble.podBattery.value[mac])
+
+        state("STATE CONNECTED_RIGHT $lower")
+        testScheduler.advanceUntilIdle()
+        assertEquals(BleConnectionState.CONNECTED_RIGHT_ONLY, ble.connectionState.value)
+
+        state("STATE REFRESHING_RIGHT $lower")
+        testScheduler.advanceUntilIdle()
+        assertEquals(BleConnectionState.DISCONNECTED, ble.connectionState.value)
+        assertTrue(ble.podBattery.value.isEmpty())
     }
 
     @Test
@@ -394,7 +424,8 @@ class DesktopZwiftBleControllerTest {
         fun worker(body: String) = File.createTempFile("ble-probe", ".sh").apply {
             writeText("#!/bin/sh\n$body\n"); setExecutable(true); deleteOnExit()
         }
-        assertTrue(controller.supportsSideProtocol(worker("echo CLICKCONTROL_BLE_PROTOCOL_4")))
+        assertFalse(controller.supportsSideProtocol(worker("echo CLICKCONTROL_BLE_PROTOCOL_4")))
+        assertTrue(controller.supportsSideProtocol(worker("echo CLICKCONTROL_BLE_PROTOCOL_6")))
         assertFalse(controller.supportsSideProtocol(worker("echo CLICKCONTROL_BLE_PROTOCOL_3")))
         assertFalse(controller.supportsSideProtocol(worker("echo old-worker")))
         assertFalse(controller.supportsSideProtocol(worker("exec sleep 10")))

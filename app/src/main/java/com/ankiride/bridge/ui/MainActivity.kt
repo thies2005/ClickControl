@@ -84,14 +84,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestBlePermissions() {
-        val permissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val permissions = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             arrayOf(
                 android.Manifest.permission.BLUETOOTH_SCAN,
                 android.Manifest.permission.BLUETOOTH_CONNECT
             )
         } else {
             arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION)
-        }
+        }) + if (Build.VERSION.SDK_INT >= 33) arrayOf(android.Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
         val missing = permissions.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
         }
@@ -175,14 +175,29 @@ fun ClickControlApp(
     val controllerNotice by BridgeForegroundService.controllerNoticeFlow.collectAsState()
 
     var config by remember {
-        mutableStateOf(PresetStore.applyStartupDefaultPreset(ButtonMappingStore.loadFullConfiguration(context)))
+        mutableStateOf(
+            if (isRunning) BridgeForegroundService.currentConfig
+            else PresetStore.applyStartupDefaultPreset(ButtonMappingStore.loadFullConfiguration(context))
+        )
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var pendingControllerButton by remember { mutableStateOf<ClickButton?>(null) }
 
-    BackHandler(enabled = showDiagnostics || page != 0) {
-        if (showDiagnostics) showDiagnostics = false else page = 0
+    var showViewer by rememberSaveable { mutableStateOf(false) }
+    val switchedPreset by BridgeForegroundService.presetSwitch.collectAsState()
+    LaunchedEffect(switchedPreset) {
+        switchedPreset?.let {
+            config = config.copy(activePresetId = it)
+            BridgeForegroundService.consumePresetSwitch(it)
+        }
+    }
+    BackHandler(enabled = showViewer || showDiagnostics || page != 0) {
+        when {
+            showViewer -> showViewer = false
+            showDiagnostics -> showDiagnostics = false
+            else -> page = 0
+        }
     }
 
     var showDesktopAnki by remember { mutableStateOf(false) }
@@ -191,12 +206,8 @@ fun ClickControlApp(
 
     val activePreset = PresetStore.active(config)
     val activeTarget = activePreset?.ankiTarget?.let { capabilities.normalizeAnkiTarget(it) } ?: AnkiTarget.ANKIDROID
-    val hasAnkiBinding = PresetStore.activePresetUsesAnki(config)
-    val hasGenericBinding = activePreset?.bindings?.values?.any { it.isGenericInput } == true
     val hasMyWhooshBinding = PresetStore.activePresetUsesMyWhoosh(config)
-    val accessibilityRequired = hasGenericBinding ||
-        (hasAnkiBinding && (activeTarget == AnkiTarget.ANKIDROID || activeTarget == AnkiTarget.ANKIWEB)) ||
-        (hasMyWhooshBinding && config.myWhooshLocation == MyWhooshLocation.ON_THIS_DEVICE && config.useMyShiftTouchFallbackWhenNoClient)
+    val accessibilityRequired = PresetStore.requiresAccessibilityOnAndroid(activePreset, config)
 
     var a11yEnabled by remember { mutableStateOf(isAccessibilityServiceEnabled(context)) }
     var batteryExempt by remember { mutableStateOf(isBatteryOptimizationExempt(context)) }
@@ -244,7 +255,11 @@ fun ClickControlApp(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-            if (showDiagnostics) {
+            if (showViewer && config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    NativeAnkiViewer(onClose = { showViewer = false })
+                }
+            } else if (showDiagnostics) {
                 DiagnosticsScreen(
                     config = config,
                     discovered = discovered,
@@ -253,7 +268,7 @@ fun ClickControlApp(
                 )
             } else {
                 val navItems = listOf(
-                    Triple("Home", Icons.Default.Home, 0),
+                    Triple("Control", Icons.Default.Home, 0),
                     Triple("Controller", Icons.Default.SportsEsports, 1),
                     Triple("Settings", Icons.Default.Settings, 2)
                 )
@@ -278,13 +293,11 @@ fun ClickControlApp(
                                 0 -> HomeTab(
                                     config = config,
                                     activePreset = activePreset,
-                                    activeTarget = activeTarget,
                                     isRunning = isRunning,
                                     bleState = bleState,
                                     rightMac = rightMac,
                                     leftMac = leftMac,
                                     pressedButtons = pressedButtons,
-                                    hasAnkiBinding = hasAnkiBinding,
                                     hasMyWhooshBinding = hasMyWhooshBinding,
                                     openBikeClients = openBikeClients,
                                     openBikeServerRunning = openBikeServerRunning,
@@ -307,7 +320,13 @@ fun ClickControlApp(
                                         pendingControllerButton = btn
                                         page = 1
                                     },
-                                    onOpenController = { page = 1 }
+                                    onOpenController = { page = 1 },
+                                    onOpenViewer = { showViewer = true },
+                                    onCreatePreset = {
+                                        val preset = PresetStore.createFromTemplate(PresetTemplate.BLANK, capabilities)
+                                        config = config.copy(presets = config.presets + preset, activePresetId = preset.id)
+                                        page = 1
+                                    }
                                 )
 
                                 1 -> ControllerPresetScreen(
@@ -438,13 +457,11 @@ private fun ClickControlTopBar(page: Int, isRunning: Boolean, showPill: Boolean)
 private fun HomeTab(
     config: AppConfiguration,
     activePreset: MappingPreset?,
-    activeTarget: AnkiTarget,
     isRunning: Boolean,
     bleState: BleConnectionState,
     rightMac: String?,
     leftMac: String?,
     pressedButtons: Set<ClickButton>,
-    hasAnkiBinding: Boolean,
     hasMyWhooshBinding: Boolean,
     openBikeClients: Int,
     openBikeServerRunning: Boolean,
@@ -460,7 +477,9 @@ private fun HomeTab(
     onOpenDiagnostics: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditButton: (ClickButton) -> Unit,
-    onOpenController: () -> Unit
+    onOpenController: () -> Unit,
+    onOpenViewer: () -> Unit,
+    onCreatePreset: () -> Unit
 ) {
     val activeAlert = openBikeError ?: lastIssue?.takeIf {
         it.level == LogLevel.ERROR || it.level == LogLevel.WARN
@@ -485,6 +504,10 @@ private fun HomeTab(
                 }
             }
         }
+    }
+
+    if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
+        Button(onClick = onOpenViewer, modifier = Modifier.fillMaxWidth()) { Text("Open Study Viewer") }
     }
 
     ConnectionHeroCard(
@@ -529,7 +552,11 @@ private fun HomeTab(
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Text(
-                        "Grant Bluetooth, Battery, or Accessibility access for your active preset.",
+                        buildList {
+                            if (!bleGranted) add("Bluetooth")
+                            if (!batteryExempt) add("Battery")
+                            if (accessibilityRequired && !a11yEnabled) add("Accessibility")
+                        }.joinToString(" · "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                     )
@@ -539,105 +566,49 @@ private fun HomeTab(
         }
     }
 
-    // First selection: 1 Controller vs. 2 Controllers based on connected count
-    val connectedCount = when (bleState) {
-        BleConnectionState.CONNECTED_BOTH_PODS -> 2
-        BleConnectionState.CONNECTED_RIGHT_ONLY, BleConnectionState.CONNECTED_LEFT_ONLY -> 1
-        else -> 0
-    }
-    val controllerSetupHint = when (connectedCount) {
-        2 -> "2 controllers connected — using both hands"
-        1 -> "1 controller connected — switch anytime"
-        else -> "Choose how many controllers you want to connect"
-    }
-    ExpressiveSection(
-        title = "Controllers",
-        description = controllerSetupHint
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val isTwo = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = !isTwo,
-                    onClick = {
-                        if (isTwo) onConfigChange(config.copy(podAssignment = PodAssignment.SINGLE_CONTROLLER))
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    label = { Text("1 Controller") }
-                )
-                SegmentedButton(
-                    selected = isTwo,
-                    onClick = {
-                        if (!isTwo) onConfigChange(config.copy(podAssignment = PodAssignment.BOTH_CONTROLLERS))
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    label = { Text("2 Controllers") }
-                )
-            }
-            Text(
-                text = if (isTwo) {
-                    "Connects both left and right controllers — e.g. Anki on one hand and MyWhoosh shifting on the other."
-                } else {
-                    "Connects a single controller for Anki, scrolling, or shifting — leaves any second controller free."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-
-    // Active Preset quick switcher
-    ExpressiveSection(
-        title = "Active Preset",
-        description = if (hasAnkiBinding) {
-            val dest = when (activeTarget) {
-                AnkiTarget.ANKIDROID -> "AnkiDroid"
-                AnkiTarget.ANKIWEB -> "AnkiWeb (Browser)"
-                AnkiTarget.ANKICONNECT -> "Desktop Anki (LAN)"
-            }
-            "Target: $dest"
-        } else null
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                config.presets.forEach { preset ->
-                    val isActive = preset.id == activePreset?.id
-                    FilterChip(
-                        selected = isActive,
-                        onClick = { onConfigChange(config.copy(activePresetId = preset.id)) },
-                        label = { Text(preset.name) },
-                        leadingIcon = if (isActive) {
-                            { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                        } else null,
-                        modifier = Modifier.heightIn(min = 42.dp)
-                    )
+    ExpressiveSection(title = "Presets") {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val cards = config.presets.map<MappingPreset, MappingPreset?> { it } + listOf(null)
+            cards.chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { preset ->
+                        if (preset == null) {
+                            OutlinedCard(onClick = onCreatePreset, modifier = Modifier.weight(1f).heightIn(min = 76.dp)) {
+                                Text("+ Custom Preset", Modifier.padding(12.dp), style = MaterialTheme.typography.titleSmall)
+                            }
+                        } else {
+                            val selected = preset.id == activePreset?.id
+                            OutlinedCard(
+                                onClick = { onConfigChange(config.copy(activePresetId = preset.id)) },
+                                modifier = Modifier.weight(1f).heightIn(min = 76.dp),
+                                colors = CardDefaults.outlinedCardColors(
+                                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(preset.name, style = MaterialTheme.typography.titleSmall)
+                                    PresetStore.targetLabel(preset, config, PlatformKind.ANDROID).takeIf(String::isNotBlank)?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = onOpenController,
-                    modifier = Modifier.heightIn(min = 44.dp)
-                ) {
-                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Customize buttons")
-                }
-            }
+            FilledTonalButton(onClick = onOpenController) { Text("Customize buttons") }
         }
     }
 
     // Interactive controller preview right on Home
     if (activePreset != null) {
-        val showLeftOnHome = config.podAssignment == PodAssignment.BOTH_CONTROLLERS ||
-            bleState == BleConnectionState.CONNECTED_BOTH_PODS ||
-            bleState == BleConnectionState.CONNECTED_LEFT_ONLY
+        val showLeftOnHome = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
         VisualControllerPod(
-            preset = activePreset,
+            preset = activePreset.copy(bindings = activePreset.bindings.mapValues { (key, _) ->
+                PresetStore.effectiveAction(activePreset, key, config)
+            }),
             showLeftArrowPod = showLeftOnHome,
             selectedButton = null,
             pressedButtons = pressedButtons,
@@ -800,6 +771,9 @@ private fun PodBadge(label: String, connected: Boolean) {
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+private const val controllerUnlockNote =
+    "The Right lettered controller works without Zwift. The Left arrow controller needs a Zwift unlock roughly every 24 hours or automatic refreshes about once a minute, with a brief 1–2 second pause on the left."
+
 @Composable
 private fun SettingsTab(
     config: AppConfiguration,
@@ -856,45 +830,63 @@ private fun SettingsTab(
         }
     }
 
-    // Controller Connection
-    ExpressiveSection(
-        title = "Controller Connection",
-        description = "Choose how many Zwift Click controllers this device connects to."
-    ) {
-        val choices = listOf(
-            PodAssignment.SINGLE_CONTROLLER to ("1 Controller (Auto)" to "Connects a single controller and leaves any second controller free."),
-            PodAssignment.RIGHT_CONTROLLER_ONLY to ("Right controller only" to "Connects only the right-hand controller (Y/Z/A/B) and ignores the left arrow controller."),
-            PodAssignment.BOTH_CONTROLLERS to ("2 Controllers" to "Connects both left and right controllers to this device.")
-        )
-        choices.forEachIndexed { idx, (assignment, labels) ->
-            val selected = config.podAssignment == assignment
-            ExpressiveRadioRow(
-                title = labels.first,
-                subtitle = labels.second,
-                selected = selected,
-                onClick = { if (!selected) onConfigChange(config.copy(podAssignment = assignment)) }
-            )
-            if (idx < choices.lastIndex) {
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-            }
-        }
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        ExpressiveSwitchRow(
-            title = "Keep right controller awake (45 s)",
-            subtitle = "Prevents the right Zwift Click from going to sleep after a minute of inactivity by briefly refreshing its connection.",
-            checked = config.rightPodIdleRebootSec > 0,
-            onCheckedChange = { enabled ->
-                onConfigChange(
-                    config.copy(
-                        rightPodIdleRebootSec = if (enabled) {
-                            PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
-                        } else {
-                            0
-                        }
+    ExpressiveSection(title = "AnkiDroid Mode") {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                AnkiDroidDeliveryMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = config.ankiDroidDeliveryMode == mode,
+                        onClick = { onConfigChange(config.copy(ankiDroidDeliveryMode = mode)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, 2),
+                        label = { Text(if (index == 0) "Official app" else "Built-In Viewer") }
                     )
-                )
+                }
+            }
+            Text(
+                if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.ACCESSIBILITY_APP)
+                    "Official AnkiDroid app via Accessibility (default)."
+                else "Uses AnkiDroid database access. Supports standard and Cloze cards.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+
+    ExpressiveSection(title = "Controller Mode") {
+        ExpressiveSwitchRow(
+            title = "Two-Controller Mode",
+            subtitle = "Right lettered and Left arrow controllers",
+            checked = config.podAssignment == PodAssignment.BOTH_CONTROLLERS,
+            onCheckedChange = { enabled ->
+                onConfigChange(config.copy(podAssignment = if (enabled) PodAssignment.BOTH_CONTROLLERS else PodAssignment.RIGHT_CONTROLLER_ONLY))
             }
         )
+        Text(controllerUnlockNote, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+        ExpressiveSwitchRow(
+            title = "Any Single Controller",
+            subtitle = "Advanced fallback for Click v1 or a pinned controller",
+            checked = config.podAssignment == PodAssignment.SINGLE_CONTROLLER,
+            onCheckedChange = {
+                onConfigChange(config.copy(podAssignment = if (it) PodAssignment.SINGLE_CONTROLLER else PodAssignment.RIGHT_CONTROLLER_ONLY))
+            }
+        )
+    }
+
+    ExpressiveSection(title = "Right Pod Keep-Alive") {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val intervals = listOf(55 to "55s Default", 45 to "45s", 0 to "Off")
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                intervals.forEachIndexed { index, (seconds, label) ->
+                    SegmentedButton(
+                        selected = config.rightPodIdleRebootSec == seconds,
+                        onClick = { onConfigChange(config.copy(rightPodIdleRebootSec = seconds)) },
+                        shape = SegmentedButtonDefaults.itemShape(index, intervals.size),
+                        label = { Text(label) }
+                    )
+                }
+            }
+            Text("A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it.",
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
 
     // Startup & Feedback
@@ -1111,27 +1103,29 @@ fun PermissionsChecklistCard(
                 TextButton(onClick = { expandedWhenReady = false }) { Text("Hide") }
             }
         }
-        ExpressiveActionRow(
-            title = "Accessibility Service",
-            subtitle = when {
-                a11yEnabled -> "Active"
-                a11yRequired -> "Required for AnkiDroid, AnkiWeb, and touch swipes"
-                else -> "Not needed for current preset"
-            },
-            leading = {
-                Icon(
-                    imageVector = if (a11yEnabled) Icons.Default.CheckCircle else Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
-                )
-            },
-            trailing = {
-                FilledTonalButton(onClick = onOpenAccessibility) {
-                    Text(if (a11yEnabled) "Open" else "Enable")
+        if (a11yRequired) {
+            ExpressiveActionRow(
+                title = "Accessibility Service",
+                subtitle = when {
+                    a11yEnabled -> "Active"
+                    a11yRequired -> "Required for AnkiDroid, AnkiWeb, and touch swipes"
+                    else -> "Not needed for current preset"
+                },
+                leading = {
+                    Icon(
+                        imageVector = if (a11yEnabled) Icons.Default.CheckCircle else Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = if (a11yEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                    )
+                },
+                trailing = {
+                    FilledTonalButton(onClick = onOpenAccessibility) {
+                        Text(if (a11yEnabled) "Open" else "Enable")
+                    }
                 }
-            }
-        )
-        HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        }
         ExpressiveActionRow(
             title = "Battery Optimization",
             subtitle = if (batteryExempt) "Unrestricted (keeps BLE alive in background)" else "Restricted — may stop controller in background",

@@ -225,7 +225,7 @@ class ClickControlSniHost:
         }
         self.revision = 1
         self.menu_items = {}
-        self.menu_order = []
+        self.menu_children = {0: []}
         self.item_actions = {}
         self._rebuild_menu()
 
@@ -288,12 +288,13 @@ class ClickControlSniHost:
     def _rebuild_menu(self):
         self.revision += 1
         items = {}
-        order = []
+        children = {0: []}
         actions = {}
         next_id = 1
 
         def add_item(label: str, action: str | None = None, sep: bool = False,
-                     toggle_type: str | None = None, toggle_state: int | None = None):
+                     toggle_type: str | None = None, toggle_state: int | None = None,
+                     parent: int = 0):
             nonlocal next_id
             item_id = next_id
             next_id += 1
@@ -309,9 +310,10 @@ class ClickControlSniHost:
                     props["toggle-type"] = GLib.Variant("s", toggle_type)
                     props["toggle-state"] = GLib.Variant("i", int(toggle_state or 0))
             items[item_id] = props
-            order.append(item_id)
+            children.setdefault(parent, []).append(item_id)
             if action:
                 actions[item_id] = action
+            return item_id
 
         add_item("Open ClickControl", "show")
         ble_label = self.state.get("bleLabel") or ("Active" if self.state.get("running") else "Stopped")
@@ -321,12 +323,14 @@ class ClickControlSniHost:
         presets = self.state.get("presets") or []
         if presets:
             add_item("", sep=True)
+            submenu = add_item("Active Preset")
+            items[submenu]["children-display"] = GLib.Variant("s", "submenu")
             active_id = self.state.get("activePresetId") or ""
             for p in presets:
                 pid = str(p.get("id", ""))
                 pname = str(p.get("name", "Preset"))
                 selected = 1 if pid == active_id else 0
-                add_item(pname, f"select_preset {pid}", toggle_type="radio", toggle_state=selected)
+                add_item(pname, f"select_preset {pid}", toggle_type="radio", toggle_state=selected, parent=submenu)
 
         add_item("", sep=True)
         hud_label = "Hide Floating HUD" if self.state.get("hudEnabled") else "Show Floating HUD"
@@ -335,7 +339,7 @@ class ClickControlSniHost:
         add_item("Quit ClickControl", "quit")
 
         self.menu_items = items
-        self.menu_order = order
+        self.menu_children = children
         self.item_actions = actions
 
     def apply_state(self, new_state: dict):
@@ -411,19 +415,15 @@ class ClickControlSniHost:
 
     def _menu_node(self, item_id: int, depth: int, prop_names):
         if item_id == 0:
-            root_props = self._filter_props(
-                {"children-display": GLib.Variant("s", "submenu")}, prop_names
-            )
-            children = []
-            if depth != 0:
-                child_depth = -1 if depth < 0 else depth - 1
-                for cid in self.menu_order:
-                    children.append(
-                        GLib.Variant("(ia{sv}av)", self._menu_node(cid, child_depth, prop_names))
-                    )
-            return (0, root_props, children)
-        props = self._filter_props(self.menu_items.get(item_id, {}), prop_names)
-        return (item_id, props, [])
+            props = {"children-display": GLib.Variant("s", "submenu")}
+        else:
+            props = self.menu_items.get(item_id, {})
+        children = []
+        if depth != 0:
+            child_depth = -1 if depth < 0 else depth - 1
+            for cid in self.menu_children.get(item_id, []):
+                children.append(GLib.Variant("(ia{sv}av)", self._menu_node(cid, child_depth, prop_names)))
+        return (item_id, self._filter_props(props, prop_names), children)
 
     def _menu_call(self, _conn, _sender, _path, _iface, method_name, params, invocation):
         if method_name == "GetLayout":

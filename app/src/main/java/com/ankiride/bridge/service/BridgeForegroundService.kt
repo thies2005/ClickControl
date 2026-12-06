@@ -17,6 +17,7 @@ import com.ankiride.bridge.core.*
 import com.ankiride.bridge.mywhoosh.MyWhooshNetworkDispatcherImpl
 import com.ankiride.bridge.mywhoosh.OpenBikeControlClient
 import com.ankiride.bridge.ui.MainActivity
+import com.ankiride.bridge.ui.PresetSwitchActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -57,7 +58,23 @@ class BridgeForegroundService : Service() {
         /** Why the connected 4-Arrow controller does not work as expected; null while it does. */
         val controllerNoticeFlow: StateFlow<PodKeepAlivePolicy.Notice?> = _controllerNoticeFlow.asStateFlow()
 
-        var currentConfig: AppConfiguration = AppConfiguration()
+        private val _presetSwitch = MutableStateFlow<String?>(null)
+        val presetSwitch: StateFlow<String?> = _presetSwitch.asStateFlow()
+
+        fun selectPreset(context: Context, id: String) {
+            val config = if (_isRunningFlow.value) currentConfig else ButtonMappingStore.loadFullConfiguration(context)
+            if (config.presets.none { it.id == id }) return
+            val next = config.copy(activePresetId = id)
+            ButtonMappingStore.saveFullConfiguration(context, next)
+            if (_isRunningFlow.value) startService(context, next)
+            _presetSwitch.value = id
+        }
+
+        fun consumePresetSwitch(id: String) {
+            _presetSwitch.compareAndSet(id, null)
+        }
+
+        @Volatile var currentConfig: AppConfiguration = AppConfiguration()
             private set
 
         private var activeServiceInstance: BridgeForegroundService? = null
@@ -68,6 +85,7 @@ class BridgeForegroundService : Service() {
             if (_isRunningFlow.value && active != null) {
                 active.bleController?.updateConfiguration(config)
                 active.syncOpenBikeServer()
+                active.startForegroundWithNotification()
                 val activeTarget = PresetStore.active(config)?.ankiTarget?.name ?: "NONE"
                 DiagnosticLogger.info(
                     LogCategory.SYSTEM,
@@ -135,6 +153,7 @@ class BridgeForegroundService : Service() {
             return START_STICKY
         }
 
+        if (intent == null) currentConfig = ButtonMappingStore.loadFullConfiguration(this)
         startForegroundWithNotification()
         startBridge()
         return START_STICKY
@@ -165,11 +184,16 @@ class BridgeForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val switchIntent = PendingIntent.getActivity(this, 1,
+            Intent(this, PresetSwitchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("ClickControl Active")
             .setContentText("Controller bridge running (${PresetStore.activePresetName(currentConfig)})")
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentIntent(pendingIntent)
+            .addAction(0, "Switch Preset", switchIntent)
             .setOngoing(true)
             .build()
 

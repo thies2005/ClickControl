@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
@@ -60,6 +61,12 @@ internal object DesktopLauncherPaths {
     fun legacyAutostartFile(): File = File(System.getProperty("user.home") ?: ".", ".config/autostart/ankiride-bridge.desktop")
 }
 
+/** The two controller sides as the desktop UI names them: one carries the A/B/Y/Z buttons, the other four arrows. */
+internal object ControllerNames {
+    const val BUTTONS = "A/B controller"
+    const val ARROWS = "4-Arrow controller"
+}
+
 @Composable
 fun DesktopAppUi(
     config: AppConfiguration,
@@ -80,9 +87,9 @@ fun DesktopAppUi(
     onTestMyWhooshAction: (MyWhooshAction) -> Unit = {},
     lastRoutedActionLabel: String = "Ready",
     onMinimize: () -> Unit = {},
-    onEnsureBridgeStarted: () -> Unit = {},
     onPresetDirtyChange: (Boolean) -> Unit = {},
-    discoveredAddresses: List<String> = emptyList()
+    discoveredAddresses: List<String> = emptyList(),
+    podBattery: Map<String, Int> = emptyMap()
 ) {
     val capabilities = remember { PlatformCapabilities.desktop() }
     var page by remember { mutableStateOf(DesktopPage.CONTROL) }
@@ -98,16 +105,16 @@ fun DesktopAppUi(
         }
     }
 
-    var presetDropdownOpen by remember { mutableStateOf(false) }
+    var editingPresetId by remember { mutableStateOf<String?>(null) }
     var showMappings by remember { mutableStateOf(true) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var showHardware by remember { mutableStateOf(false) }
     var portText by remember(config.ubuntuAnkiConnectPort) { mutableStateOf(config.ubuntuAnkiConnectPort.toString()) }
     var openBikePortText by remember(config.openBikeServerPort) { mutableStateOf(config.openBikeServerPort.toString()) }
 
     val activePreset = PresetStore.active(config)
     val hasAnkiActions = activePreset?.bindings?.values?.any { it.ankiAction != null } == true
     val hasBikeActions = activePreset?.bindings?.values?.any { it.myWhooshAction != null } == true
-    val isWayland = remember { System.getenv("XDG_SESSION_TYPE")?.equals("wayland", true) == true }
     val testScope = rememberCoroutineScope()
     var ankiTestCountdown by remember { mutableIntStateOf(0) }
     var ankiTestJob by remember { mutableStateOf<Job?>(null) }
@@ -183,57 +190,6 @@ fun DesktopAppUi(
 
                         Spacer(Modifier.weight(1f))
 
-                        // Pinned Sidebar Telemetry Card
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = UbuntuColors.CardSurface,
-                            border = BorderStroke(1.dp, UbuntuColors.Border),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val (statusText, statusDot) = when {
-                                    !isBridgeRunning -> "Bridge stopped" to UbuntuColors.TextSecondary
-                                    bleState == BleConnectionState.CONNECTED_BOTH_PODS -> "Both controllers connected" to UbuntuColors.Success
-                                    bleState == BleConnectionState.CONNECTED_RIGHT_ONLY -> "Right controller connected" to UbuntuColors.Success
-                                    bleState == BleConnectionState.CONNECTED_LEFT_ONLY -> "Left controller connected" to UbuntuColors.Success
-                                    bleState == BleConnectionState.ERROR -> "Controller error" to UbuntuColors.Error
-                                    else -> "Searching for controller…" to UbuntuColors.Warning
-                                }
-                                StatusPill(text = statusText, dotColor = statusDot)
-                                Text(
-                                    "Right: ${connectedRightMac ?: "—"}",
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = UbuntuColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "Left: ${connectedLeftMac ?: "—"}",
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = UbuntuColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                HorizontalDivider(color = UbuntuColors.Border)
-                                Text(
-                                    "Preset: ${PresetStore.activePresetName(config)}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = UbuntuColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "Last: $lastRoutedActionLabel",
-                                    fontSize = 11.sp,
-                                    color = UbuntuColors.TextSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
                     }
                 }
                 VerticalDivider(color = UbuntuColors.Border, thickness = 1.dp)
@@ -278,17 +234,7 @@ fun DesktopAppUi(
                                 ) {
                                     Text("Minimize")
                                 }
-                                Button(
-                                    onClick = onToggleBridge,
-                                    shape = RoundedCornerShape(8.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isBridgeRunning) UbuntuColors.ElevatedSurface else Color(0xFFC74312),
-                                        contentColor = Color.White
-                                    ),
-                                    modifier = Modifier.heightIn(min = 40.dp)
-                                ) {
-                                    Text(if (isBridgeRunning) "Stop bridge" else "Start bridge", fontWeight = FontWeight.SemiBold)
-                                }
+
                             }
                         }
 
@@ -330,6 +276,44 @@ fun DesktopAppUi(
                 ) {
                     when (page) {
                         DesktopPage.CONTROL -> {
+                            val connected = bleState in setOf(
+                                BleConnectionState.CONNECTED_RIGHT_ONLY,
+                                BleConnectionState.CONNECTED_LEFT_ONLY,
+                                BleConnectionState.CONNECTED_BOTH_PODS
+                            )
+                            val controllerStatus = when (bleState) {
+                                BleConnectionState.DISCONNECTED -> "Disconnected"
+                                BleConnectionState.SCANNING -> "Searching for Zwift Click…"
+                                BleConnectionState.CONNECTING, BleConnectionState.HANDSHAKING -> "Connecting…"
+                                BleConnectionState.CONNECTED_RIGHT_ONLY -> "Right controller"
+                                BleConnectionState.CONNECTED_LEFT_ONLY -> "Left controller"
+                                BleConnectionState.CONNECTED_BOTH_PODS -> "Both controllers"
+                                BleConnectionState.ERROR -> "Controller error"
+                            }
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        StatusPill(controllerStatus, if (connected) UbuntuColors.Success else UbuntuColors.TextSecondary)
+                                        val battery = listOfNotNull(
+                                            podBattery[connectedRightMac]?.let { if (connectedLeftMac == null) "$it%" else "Right $it%" },
+                                            podBattery[connectedLeftMac]?.let { if (connectedRightMac == null) "$it%" else "Left $it%" }
+                                        ).joinToString(" · ")
+                                        if (battery.isNotEmpty()) Text(battery, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    if (hasBikeActions) {
+                                        StatusPill(
+                                            if (openBikeServerRunning) "$openBikeServiceName · $openBikeEndpoint" else "OpenBikeControl · offline",
+                                            if (hasMyWhooshClient) UbuntuColors.Success else UbuntuColors.TextSecondary
+                                        )
+                                    }
+                                }
+                                Button(onClick = onToggleBridge) { Text(if (isBridgeRunning) "Disconnect" else "Connect") }
+                            }
+
                             val activeErrorBanner = openBikeError
                                 ?: bleWorkerError
                                 ?: lastIssue?.takeIf { it.level == LogLevel.ERROR || it.level == LogLevel.WARN }?.let {
@@ -370,236 +354,84 @@ fun DesktopAppUi(
                                 }
                             }
 
-                            val connectedCount = listOfNotNull(connectedRightMac, connectedLeftMac).size
-                            val controllerSubtitle = when (connectedCount) {
-                                2 -> "2 controllers connected — both hands are active."
-                                1 -> "1 controller connected — choose whether to use 1 or 2 controllers."
-                                else -> "Choose whether you're using 1 controller or 2 controllers."
-                            }
-                            AdwPreferencesGroup(
-                                title = "Controllers",
-                                description = controllerSubtitle
-                            ) {
-                                val isOneController = config.podAssignment.isSingleControllerMode
-                                val isTwoControllers = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isOneController) UbuntuColors.YaruOrangeContainer else UbuntuColors.SidebarSurface,
-                                        border = BorderStroke(
-                                            width = if (isOneController) 1.5.dp else 1.dp,
-                                            color = if (isOneController) UbuntuColors.YaruOrange else UbuntuColors.Border
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable {
-                                                if (!isOneController) {
-                                                    onConfigChange(config.copy(podAssignment = PodAssignment.SINGLE_CONTROLLER))
-                                                }
-                                                onEnsureBridgeStarted()
-                                            }
-                                    ) {
-                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("1 Controller", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = UbuntuColors.TextPrimary)
-                                                if (isOneController) StatusPill("Selected", UbuntuColors.Success)
-                                            }
-                                            Text(
-                                                "Use a single controller for Anki, scrolling, or shifting — leaves any second controller free.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = UbuntuColors.TextSecondary
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (isTwoControllers) UbuntuColors.YaruOrangeContainer else UbuntuColors.SidebarSurface,
-                                        border = BorderStroke(
-                                            width = if (isTwoControllers) 1.5.dp else 1.dp,
-                                            color = if (isTwoControllers) UbuntuColors.YaruOrange else UbuntuColors.Border
-                                        ),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clickable {
-                                                if (!isTwoControllers) {
-                                                    onConfigChange(config.copy(podAssignment = PodAssignment.BOTH_CONTROLLERS))
-                                                }
-                                                onEnsureBridgeStarted()
-                                            }
-                                    ) {
-                                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text("2 Controllers", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = UbuntuColors.TextPrimary)
-                                                if (isTwoControllers) StatusPill("Selected", UbuntuColors.Success)
-                                            }
-                                            Text(
-                                                "Use both controllers together — e.g. Anki on your right hand and MyWhoosh shifting on your left.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = UbuntuColors.TextSecondary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            AdwPreferencesGroup(
-                                title = "Active Preset",
-                                description = if (hasAnkiActions) {
-                                    val targetLabel = when (capabilities.normalizeAnkiTarget(activePreset?.ankiTarget ?: AnkiTarget.ANKICONNECT)) {
-                                        AnkiTarget.ANKIWEB -> "AnkiWeb (Browser)"
-                                        else -> "Anki Desktop"
-                                    }
-                                    "Destination: $targetLabel · Switch presets anytime without reconnecting."
-                                } else {
-                                    "Switch presets anytime without reconnecting your controller."
-                                }
-                            ) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        config.presets.forEach { preset ->
-                                            val isSelected = preset.id == activePreset?.id
-                                            FilterChip(
-                                                selected = isSelected,
-                                                onClick = { onConfigChange(config.copy(activePresetId = preset.id)) },
-                                                label = { Text(preset.name) },
-                                                colors = FilterChipDefaults.filterChipColors(
-                                                    selectedContainerColor = UbuntuColors.YaruOrangeContainer,
-                                                    selectedLabelColor = UbuntuColors.TextPrimary
-                                                ),
-                                                modifier = Modifier.heightIn(min = 38.dp)
-                                            )
-                                        }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        OutlinedButton(
-                                            onClick = { navigate(DesktopPage.PRESETS) },
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text("Customize presets")
-                                        }
-                                        if (hasAnkiActions) {
-                                            val isWebAnki = capabilities.normalizeAnkiTarget(activePreset?.ankiTarget ?: AnkiTarget.ANKICONNECT) == AnkiTarget.ANKIWEB
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (!isWebAnki) {
-                                                        onTestAnkiAction(AnkiAction.FLIP_CARD)
-                                                    } else if (ankiTestCountdown > 0) {
-                                                        ankiTestJob?.cancel()
-                                                        ankiTestCountdown = 0
-                                                    } else {
-                                                        ankiTestJob = testScope.launch {
-                                                            try {
-                                                                for (i in 3 downTo 1) {
-                                                                    ankiTestCountdown = i
-                                                                    delay(1000)
-                                                                }
-                                                                onTestAnkiAction(AnkiAction.FLIP_CARD)
-                                                            } finally {
-                                                                ankiTestCountdown = 0
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Text(
-                                                    when {
-                                                        ankiTestCountdown > 0 -> "Focus browser ($ankiTestCountdown)…"
-                                                        isWebAnki -> "Test Anki in 3s"
-                                                        else -> "Test Anki"
-                                                    }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                val cards = config.presets.map<MappingPreset, MappingPreset?> { it } + listOf(null)
+                                cards.chunked(2).forEach { row ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        row.forEach { preset ->
+                                            if (preset == null) {
+                                                OutlinedCard(
+                                                    onClick = {
+                                                        val custom = PresetStore.createFromTemplate(PresetTemplate.BLANK, capabilities)
+                                                        onConfigChange(config.copy(presets = config.presets + custom))
+                                                        editingPresetId = custom.id
+                                                        navigate(DesktopPage.PRESETS)
+                                                    },
+                                                    modifier = Modifier.weight(1f).heightIn(min = 132.dp)
+                                                ) { Text("+ Custom Preset", Modifier.padding(14.dp)) }
+                                            } else {
+                                                DesktopPresetCard(
+                                                    preset = preset,
+                                                    config = config,
+                                                    selected = preset.id == activePreset?.id,
+                                                    onActivate = { onConfigChange(config.copy(activePresetId = preset.id)) },
+                                                    onEdit = {
+                                                        editingPresetId = preset.id
+                                                        navigate(DesktopPage.PRESETS)
+                                                    },
+                                                    modifier = Modifier.weight(1f)
                                                 )
                                             }
                                         }
-                                        if (hasBikeActions) {
-                                            OutlinedButton(
-                                                onClick = { onTestMyWhooshAction(MyWhooshAction.SHIFT_UP) },
-                                                shape = RoundedCornerShape(8.dp)
-                                            ) {
-                                                Text("Test shift")
-                                            }
-                                        }
+                                        if (row.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
-
-                            AdwPreferencesGroup(title = "Connection Status") {
-                                val bleStatus = when (bleState) {
-                                    BleConnectionState.DISCONNECTED -> "Disconnected"
-                                    BleConnectionState.SCANNING -> "Searching for Zwift Click…"
-                                    BleConnectionState.CONNECTING -> "Connecting…"
-                                    BleConnectionState.HANDSHAKING -> "Finishing connection…"
-                                    BleConnectionState.CONNECTED_RIGHT_ONLY -> "Right controller connected"
-                                    BleConnectionState.CONNECTED_LEFT_ONLY -> "Left controller connected"
-                                    BleConnectionState.CONNECTED_BOTH_PODS -> "Both controllers connected"
-                                    BleConnectionState.ERROR -> bleWorkerError ?: "Connection error (see Diagnostics)"
-                                }
-                                AdwActionRow(
-                                    title = if (isBridgeRunning) "Bridge active" else "Bridge stopped",
-                                    subtitle = "$bleStatus · Right: ${connectedRightMac ?: "not connected"} · Left: ${connectedLeftMac ?: "not connected"}",
-                                    trailing = {
-                                        StatusPill(
-                                            text = if (isBridgeRunning) "Running" else "Stopped",
-                                            dotColor = if (isBridgeRunning) UbuntuColors.Success else UbuntuColors.TextSecondary
-                                        )
-                                    }
-                                )
-                                HorizontalDivider(color = UbuntuColors.Border)
-                                AdwActionRow(
-                                    title = "Last action",
-                                    subtitle = "Most recent button press or hold",
-                                    trailing = {
-                                        Text(
-                                            text = lastRoutedActionLabel,
-                                            color = UbuntuColors.YaruOrange,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp
-                                        )
-                                    }
-                                )
-                                HorizontalDivider(color = UbuntuColors.Border)
-                                AdwActionRow(
-                                    title = "MyWhoosh ($openBikeServiceName)",
-                                    subtitle = when {
-                                        openBikeError != null -> openBikeError
-                                        hasMyWhooshClient -> "Connected on $openBikeEndpoint"
-                                        isBridgeRunning && openBikeServerRunning -> "Ready — select '$openBikeServiceName' in MyWhoosh → Devices → Controllers ($openBikeEndpoint)"
-                                        isBridgeRunning && !hasBikeActions -> "Standby (starts automatically when a cycling preset is active)"
-                                        else -> "Stopped (starts automatically when a cycling preset is active)"
-                                    },
-                                    trailing = {
-                                        StatusPill(
-                                            text = when {
-                                                openBikeError != null -> "Error"
-                                                hasMyWhooshClient -> "Connected"
-                                                isBridgeRunning && openBikeServerRunning -> "Ready"
-                                                isBridgeRunning && !hasBikeActions -> "Standby"
-                                                else -> "Stopped"
+                            if (hasAnkiActions || hasBikeActions) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (hasAnkiActions) {
+                                        val isWebAnki = capabilities.normalizeAnkiTarget(activePreset?.ankiTarget ?: AnkiTarget.ANKICONNECT) == AnkiTarget.ANKIWEB
+                                        OutlinedButton(
+                                            onClick = {
+                                                if (!isWebAnki) {
+                                                    onTestAnkiAction(AnkiAction.FLIP_CARD)
+                                                } else if (ankiTestCountdown > 0) {
+                                                    ankiTestJob?.cancel()
+                                                    ankiTestCountdown = 0
+                                                } else {
+                                                    ankiTestJob = testScope.launch {
+                                                        try {
+                                                            for (i in 3 downTo 1) {
+                                                                ankiTestCountdown = i
+                                                                delay(1000)
+                                                            }
+                                                            onTestAnkiAction(AnkiAction.FLIP_CARD)
+                                                        } finally {
+                                                            ankiTestCountdown = 0
+                                                        }
+                                                    }
+                                                }
                                             },
-                                            dotColor = when {
-                                                openBikeError != null -> UbuntuColors.Error
-                                                hasMyWhooshClient -> UbuntuColors.Info
-                                                isBridgeRunning && openBikeServerRunning -> UbuntuColors.Warning
-                                                else -> UbuntuColors.TextSecondary
-                                            }
-                                        )
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text(
+                                                when {
+                                                    ankiTestCountdown > 0 -> "Focus browser ($ankiTestCountdown)…"
+                                                    isWebAnki -> "Test Anki in 3s"
+                                                    else -> "Test Anki"
+                                                }
+                                            )
+                                        }
                                     }
-                                )
+                                    if (hasBikeActions) {
+                                        OutlinedButton(
+                                            onClick = { onTestMyWhooshAction(MyWhooshAction.SHIFT_UP) },
+                                            shape = RoundedCornerShape(8.dp)
+                                        ) {
+                                            Text("Test shift")
+                                        }
+                                    }
+                                }
                             }
 
                             Row(
@@ -608,7 +440,7 @@ fun DesktopAppUi(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "Current Button Map",
+                                    "Current Button Map · $lastRoutedActionLabel",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -625,34 +457,41 @@ fun DesktopAppUi(
                             PresetEditor(
                                 config = config,
                                 onChange = onConfigChange,
-                                allowAnkiDroid = false,
+                                editingPresetId = editingPresetId,
+                                onEditPreset = { editingPresetId = it },
                                 onDirtyChanged = { presetDirty = it }
                             )
                         }
 
                         DesktopPage.SETTINGS -> {
                             AdwPreferencesGroup(
-                                title = "Controller Connection",
-                                description = "Choose whether ClickControl connects to one controller or both."
+                                title = "Controller Mode",
+                                description = "The Right lettered controller works without Zwift. The Left arrow controller needs a Zwift unlock roughly every 24 hours or automatic refreshes about once a minute, with a brief 1–2 second pause on the left."
                             ) {
-                                val choices = listOf(
-                                    PodAssignment.SINGLE_CONTROLLER to ("1 Controller (Auto)" to "Connects a single controller and leaves any second controller free for another device."),
-                                    PodAssignment.RIGHT_CONTROLLER_ONLY to ("Right controller only" to "Connects only the right-hand controller (Y/Z/A/B) and ignores the left arrow controller."),
-                                    PodAssignment.BOTH_CONTROLLERS to ("2 Controllers" to "Connects both left and right controllers together on this computer.")
+                                AdwSwitchRow(
+                                    title = "Two-Controller Mode",
+                                    subtitle = "Right lettered and Left arrow controllers",
+                                    checked = config.podAssignment == PodAssignment.BOTH_CONTROLLERS,
+                                    onCheckedChange = { enabled ->
+                                        onConfigChange(config.copy(podAssignment = if (enabled) PodAssignment.BOTH_CONTROLLERS else PodAssignment.RIGHT_CONTROLLER_ONLY))
+                                    }
                                 )
-                                choices.forEachIndexed { idx, (assignment, labels) ->
-                                    val selected = config.podAssignment == assignment
-                                    AdwRadioRow(
-                                        title = labels.first,
-                                        subtitle = labels.second,
-                                        selected = selected,
-                                        onClick = {
-                                            if (!selected) {
-                                                onConfigChange(config.copy(podAssignment = assignment))
-                                            }
-                                        }
-                                    )
-                                    if (idx < choices.lastIndex) HorizontalDivider(color = UbuntuColors.Border)
+                            }
+
+                            AdwPreferencesGroup(
+                                title = "Right Pod Keep-Alive",
+                                description = "A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it."
+                            ) {
+                                val intervals = listOf(55 to "55s (Default)", 45 to "45s (Conservative)", 0 to "Off (Allow Sleep)")
+                                SingleChoiceSegmentedButtonRow(Modifier.padding(12.dp)) {
+                                    intervals.forEachIndexed { index, (seconds, label) ->
+                                        SegmentedButton(
+                                            selected = config.rightPodIdleRebootSec == seconds,
+                                            onClick = { onConfigChange(config.copy(rightPodIdleRebootSec = seconds)) },
+                                            shape = SegmentedButtonDefaults.itemShape(index, intervals.size),
+                                            label = { Text(label) }
+                                        )
+                                    }
                                 }
                             }
 
@@ -817,8 +656,8 @@ fun DesktopAppUi(
                             }
 
                             AdwPreferencesGroup(
-                                title = "MyWhoosh Cycling",
-                                description = "Starts automatically whenever the active preset includes cycling actions."
+                                title = "MyWhoosh OpenBikeControl",
+                                description = "Starts automatically whenever the active preset uses MyWhoosh actions."
                             ) {
                                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
@@ -842,44 +681,26 @@ fun DesktopAppUi(
                                 }
                             }
 
-                            AdwPreferencesGroup(
-                                title = "Controller Sleep Prevention",
-                                description = "Keeps your right Zwift Click awake during reading or Anki pauses."
-                            ) {
+                            OutlinedButton(onClick = { showHardware = !showHardware }) {
+                                Text(if (showHardware) "Hide Advanced Hardware" else "Advanced Hardware")
+                            }
+
+                            if (showHardware) {
                                 AdwSwitchRow(
-                                    title = "Keep right controller awake (45 s)",
-                                    subtitle = "Prevents the right controller from going to sleep after a minute of inactivity by briefly refreshing its connection.",
-                                    checked = config.rightPodIdleRebootSec > 0,
-                                    onCheckedChange = { enabled ->
-                                        onConfigChange(
-                                            config.copy(
-                                                rightPodIdleRebootSec = if (enabled) {
-                                                    com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
-                                                } else {
-                                                    0
-                                                }
-                                            )
-                                        )
+                                    title = "Any Single Controller",
+                                    subtitle = "Fallback for Click v1 or a pinned controller",
+                                    checked = config.podAssignment == PodAssignment.SINGLE_CONTROLLER,
+                                    onCheckedChange = {
+                                        onConfigChange(config.copy(podAssignment = if (it) PodAssignment.SINGLE_CONTROLLER else PodAssignment.RIGHT_CONTROLLER_ONLY))
                                     }
                                 )
-                            }
-
-                            OutlinedButton(
-                                onClick = { showAdvanced = !showAdvanced },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.heightIn(min = 42.dp)
-                            ) {
-                                Text(if (showAdvanced) "Hide advanced & diagnostics" else "Advanced & diagnostics")
-                            }
-
-                            if (showAdvanced) {
                                 AdwPreferencesGroup(
                                     title = "Controller Hardware Pinning",
-                                    description = "Optional: lock specific MAC addresses (Linux/Windows) or Bluetooth UUIDs (macOS) to Right or Left."
+                                    description = "Optional: lock a MAC address (Linux/Windows) or Bluetooth UUID (macOS) to the ${ControllerNames.BUTTONS} or the ${ControllerNames.ARROWS}."
                                 ) {
                                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         if (discoveredAddresses.isNotEmpty()) {
-                                            Text("Discovered devices (click to copy into Right or check logs):", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
+                                            Text("Discovered controllers (click one to pin it as the ${ControllerNames.BUTTONS}):", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
                                             Row(
                                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -898,14 +719,14 @@ fun DesktopAppUi(
                                         OutlinedTextField(
                                             value = rightAddress,
                                             onValueChange = { rightAddress = it },
-                                            label = { Text("Pinned Right address") },
+                                            label = { Text("${ControllerNames.BUTTONS} address") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                         OutlinedTextField(
                                             value = leftAddress,
                                             onValueChange = { leftAddress = it },
-                                            label = { Text("Pinned Left address") },
+                                            label = { Text("${ControllerNames.ARROWS} address") },
                                             singleLine = true,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -944,6 +765,9 @@ fun DesktopAppUi(
                                     }
                                 }
 
+                                }
+                            OutlinedButton(onClick = { showAdvanced = !showAdvanced }) { Text("Diagnostics") }
+                            if (showAdvanced) {
                                 DiagnosticLogViewerCard()
                             }
                         }
@@ -1074,6 +898,56 @@ fun DiagnosticLogViewerCard() {
                                 fontSize = 11.sp
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopPresetCard(
+    preset: MappingPreset,
+    config: AppConfiguration,
+    selected: Boolean,
+    onActivate: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedCard(
+        onClick = onActivate,
+        modifier = modifier.heightIn(min = 132.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = if (selected) UbuntuColors.YaruOrangeContainer else UbuntuColors.CardSurface
+        )
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(preset.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                PresetStore.targetLabel(preset, config, PlatformKind.DESKTOP).takeIf(String::isNotBlank)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = UbuntuColors.TextSecondary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Edit ${preset.name}") }
+        }
+
+        Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            for (buttons in listOf(listOf(ClickButton.Y), listOf(ClickButton.Z, ClickButton.A), listOf(ClickButton.B))) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    buttons.forEach { button ->
+                        val label = PresetStore.bindingLabel(preset, PresetBindingKey(button, PressType.SINGLE_CLICK))
+                        Text(
+                            "${button.shortBadge} · $label",
+                            modifier = Modifier.weight(1f, fill = buttons.size > 1).padding(horizontal = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }

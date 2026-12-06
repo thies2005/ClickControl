@@ -2,7 +2,7 @@ package com.ankiride.bridge.anki
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
+import com.ankiride.bridge.service.externalApplicationWindow
 import com.ankiride.bridge.core.AnkiAction
 import com.ankiride.bridge.core.DiagnosticLogger
 import com.ankiride.bridge.core.LogCategory
@@ -79,14 +79,7 @@ class AnkiWebAccessibilityBridge {
             return false
         }
 
-        val browserWindow: AccessibilityWindowInfo? = service.windows
-            ?.firstOrNull { win ->
-                val pkg = win.root?.packageName?.toString()
-                pkg != null && pkg in BROWSER_PACKAGES
-            }
-
-        val browserRoot: AccessibilityNodeInfo? = browserWindow?.root
-            ?: service.rootInActiveWindow?.takeIf { it.packageName?.toString() in BROWSER_PACKAGES }
+        val browserRoot = service.externalApplicationWindow { it in BROWSER_PACKAGES }?.root
 
         if (browserRoot == null) {
             DiagnosticLogger.warn(LogCategory.ANKI, "Cannot dispatch AnkiWeb $action: no supported browser visible on screen")

@@ -9,9 +9,23 @@ import org.junit.Test
 class PodKeepAlivePolicyTest {
 
     @Test
-    fun rightClickV2TriggersAfter45sIdleWhenNotHeld() {
-        assertEquals(45, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC)
-        assertEquals(45, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC)
+    fun leftClickV2UnlockRequestTriggersRefreshEvenWithoutButtonTraffic() {
+        assertEquals(
+            PodKeepAlivePolicy.SessionPhase.REFRESH_BEFORE_LIMIT,
+            PodKeepAlivePolicy.phase(
+                ageMs = PodKeepAlivePolicy.REFRESH_AT_MS,
+                trafficAfterBoot = false,
+                unlockRequestSeen = true,
+                silentMs = PodKeepAlivePolicy.REFRESH_AT_MS,
+                silenceThresholdMs = PodKeepAlivePolicy.silenceThresholdMs(55)
+            )
+        )
+    }
+
+    @Test
+    fun rightClickV2TriggersAfter55sIdleWhenNotHeld() {
+        assertEquals(55, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC)
+        assertEquals(55, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC)
         assertEquals(300L, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_SETTLE_MS)
         assertArrayEquals(byteArrayOf(0x18), PodKeepAlivePolicy.VOLATILE_IDLE_REBOOT_COMMAND)
 
@@ -20,8 +34,8 @@ class PodKeepAlivePolicyTest {
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
-                nowMonotonicMs = 144_999L,
+                idleRebootSec = 55,
+                nowMonotonicMs = 154_999L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = false,
                 activeHoldAction = false
@@ -30,8 +44,8 @@ class PodKeepAlivePolicyTest {
         assertTrue(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
-                nowMonotonicMs = 145_000L,
+                idleRebootSec = 55,
+                nowMonotonicMs = 155_000L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = false,
                 activeHoldAction = false
@@ -65,34 +79,34 @@ class PodKeepAlivePolicyTest {
 
     @Test
     fun buttonPressResetsIdleClock() {
-        // Initially due at t=145_000 with lastButtonAt=100_000
+        // Initially due at t=155_000 with lastButtonAt=100_000
         assertTrue(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
-                nowMonotonicMs = 145_000L,
+                idleRebootSec = 55,
+                nowMonotonicMs = 155_000L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = false,
                 activeHoldAction = false
             )
         )
-        // New button press at t=140_000 resets the clock -> no longer due at t=145_000
+        // New button press at t=140_000 resets the clock -> no longer due at t=155_000
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
-                nowMonotonicMs = 145_000L,
+                idleRebootSec = 55,
+                nowMonotonicMs = 155_000L,
                 lastButtonAtMonotonicMs = 140_000L,
                 anyButtonHeld = false,
                 activeHoldAction = false
             )
         )
-        // Due again 45s after the new press
+        // Due again 55s after the new press
         assertTrue(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
-                nowMonotonicMs = 185_000L,
+                idleRebootSec = 55,
+                nowMonotonicMs = 195_000L,
                 lastButtonAtMonotonicMs = 140_000L,
                 anyButtonHeld = false,
                 activeHoldAction = false
@@ -105,7 +119,7 @@ class PodKeepAlivePolicyTest {
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
+                idleRebootSec = 55,
                 nowMonotonicMs = 200_000L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = true,
@@ -115,7 +129,7 @@ class PodKeepAlivePolicyTest {
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
+                idleRebootSec = 55,
                 nowMonotonicMs = 200_000L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = false,
@@ -125,7 +139,7 @@ class PodKeepAlivePolicyTest {
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = 45,
+                idleRebootSec = 55,
                 nowMonotonicMs = 200_000L,
                 lastButtonAtMonotonicMs = 100_000L,
                 anyButtonHeld = true,
@@ -149,7 +163,7 @@ class PodKeepAlivePolicyTest {
                 "Expected $podType never to trigger 0x18",
                 PodKeepAlivePolicy.isRightPodIdleRebootDue(
                     podType = podType,
-                    idleRebootSec = 45,
+                    idleRebootSec = 55,
                     nowMonotonicMs = 200_000L,
                     lastButtonAtMonotonicMs = 0L,
                     anyButtonHeld = false,

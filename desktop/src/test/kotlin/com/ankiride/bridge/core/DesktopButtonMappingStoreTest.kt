@@ -60,13 +60,13 @@ class DesktopButtonMappingStoreTest {
         val nonExistent = File(System.getProperty("java.io.tmpdir"), "non_existent_settings_${System.nanoTime()}.properties")
         val config = ButtonMappingStore.loadConfiguration(nonExistent)
         assertNotNull(config)
-        assertEquals(PodAssignment.SINGLE_CONTROLLER, config.podAssignment)
+        assertEquals(PodAssignment.RIGHT_CONTROLLER_ONLY, config.podAssignment)
         assertFalse(config.startMinimizedToTray)
         assertFalse(config.floatingHudPillEnabled)
         assertFalse(config.hapticFeedbackEnabled)
         assertFalse(config.audioFeedbackEnabled)
         assertTrue(config.autoStartOnControllerWake)
-        assertEquals(45, config.rightPodIdleRebootSec)
+        assertEquals(55, config.rightPodIdleRebootSec)
     }
 
     @Test
@@ -112,9 +112,9 @@ class DesktopButtonMappingStoreTest {
         assertTrue(config.presets.size >= 6)
         assertTrue(config.presets.none { it.ankiTarget == AnkiTarget.ANKIDROID })
         assertTrue(config.presets.any { it.name == "Presentations" })
-        assertTrue(config.presets.any { it.name == "Scrolling & Reading" })
-        assertTrue(config.presets.any { it.name == "MyWhoosh Shifting" })
-        assertTrue(config.presets.any { it.name == "Ride + Reading & Slides" })
+        assertTrue(config.presets.any { it.name == "Document Scrolling" })
+        assertTrue(config.presets.any { it.name == "Ride Only (Phone)" })
+        assertTrue(config.presets.any { it.name == "Ride + Docs" })
         assertTrue(config.presets.any { it.ankiTarget == AnkiTarget.ANKIWEB })
     }
 }

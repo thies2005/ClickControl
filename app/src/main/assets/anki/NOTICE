@@ -1,0 +1,11 @@
+AnkiDroid reviewer assets are adapted from AnkiDroid, copyright AnkiDroid contributors.
+Source revision 292fe1c6df8d1ccd2f1e0532b566ef4217423985, licensed under GPL-3.0-or-later.
+https://github.com/ankidroid/Anki-Android/tree/292fe1c6df8d1ccd2f1e0532b566ef4217423985
+
+Sources: AnkiDroid/src/main/assets/card_template.html and flashcard.css,
+AnkiDroid/src/main/res/layout/fragment_reviewer.xml, include_reviewer_topbar.xml
+and include_reviewer_answer_buttons.xml, and ReviewerFragment.kt.
+
+ClickControl adapts the shell and reviewer controls to Android Compose and the public
+FlashCardsContract. It disables page scripts and network access in the built-in viewer.
+See the ClickControl LICENSE for the GNU General Public License terms.

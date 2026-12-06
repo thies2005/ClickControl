@@ -469,7 +469,8 @@ fun ButtonActionInspector(
     preset: MappingPreset,
     button: ClickButton,
     onUpdatePreset: (MappingPreset) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    nativeViewer: Boolean = false
 ) {
     val capabilities = remember { PlatformCapabilities.android() }
     var activePress by remember(button) { mutableStateOf(PressType.SINGLE_CLICK) }
@@ -486,13 +487,15 @@ fun ButtonActionInspector(
     }
 
     val key = PresetBindingKey(button.canonicalButton, activePress)
-    val currentAction = preset.bindings[key] ?: MappedTargetAction.NONE
+    val storedAction = preset.bindings[key] ?: MappedTargetAction.NONE
+    val currentAction = storedAction.takeUnless { nativeViewer && it == MappedTargetAction.ANKI_UNDO } ?: MappedTargetAction.NONE
     val singleKey = PresetBindingKey(button.canonicalButton, PressType.SINGLE_CLICK)
     val singleRepeats = (preset.bindings[singleKey]?.isGenericInput == true) &&
         preset.inputConfigs[singleKey]?.repeatWhileHeld == true
-    val availableActions = remember(capabilities, preset.ankiTarget) {
-        capabilities.availableActions(preset.ankiTarget)
+    val availableActions = remember(capabilities, preset.ankiTarget, nativeViewer) {
+        capabilities.availableActions(preset.ankiTarget).filterNot { nativeViewer && it == MappedTargetAction.ANKI_UNDO }
     }
+    val displayPreset = if (nativeViewer) preset.copy(bindings = preset.bindings.filterValues { it != MappedTargetAction.ANKI_UNDO }) else preset
 
     fun selectAction(candidate: MappedTargetAction) {
         val defaults = when (candidate) {
@@ -538,7 +541,7 @@ fun ButtonActionInspector(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Tap: ${shortActionLabel(preset, button, PressType.SINGLE_CLICK)}  •  Hold: ${shortActionLabel(preset, button, PressType.LONG_PRESS)}",
+                    text = "Tap: ${shortActionLabel(displayPreset, button, PressType.SINGLE_CLICK)}  •  Hold: ${shortActionLabel(displayPreset, button, PressType.LONG_PRESS)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -852,14 +855,14 @@ fun ControllerPresetScreen(
     val capabilities = remember { PlatformCapabilities.android() }
     val activePreset = PresetStore.active(config) ?: return
 
-    var showLeftPod by remember(bleState) {
-        mutableStateOf(
-            when (bleState) {
-                BleConnectionState.CONNECTED_LEFT_ONLY -> true
-                BleConnectionState.CONNECTED_RIGHT_ONLY -> false
-                else -> true // Default to Left 4-Way Arrow pod first when disconnected or both
-            }
-        )
+    val twoControllers = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
+    val nativeViewer = activePreset.ankiTarget == AnkiTarget.ANKIDROID &&
+        config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER
+    val displayPreset = activePreset.copy(bindings = activePreset.bindings.mapValues { (key, _) ->
+        PresetStore.effectiveAction(activePreset, key, config)
+    })
+    var showLeftPod by remember(twoControllers, bleState) {
+        mutableStateOf(twoControllers && bleState == BleConnectionState.CONNECTED_LEFT_ONLY)
     }
     var selectedButton by remember { mutableStateOf<ClickButton?>(null) }
     var showBottomSheet by remember { mutableStateOf(false) }
@@ -870,7 +873,7 @@ fun ControllerPresetScreen(
 
     LaunchedEffect(initialSelectedButton) {
         if (initialSelectedButton != null) {
-            showLeftPod = !initialSelectedButton.isRightPod
+            showLeftPod = twoControllers && !initialSelectedButton.isRightPod
             selectedButton = initialSelectedButton
             if (!isWideScreen) showBottomSheet = true
             onClearInitialSelection()
@@ -928,7 +931,7 @@ fun ControllerPresetScreen(
                     Icon(Icons.Default.Add, contentDescription = "New preset")
                 }
                 DropdownMenu(expanded = templateMenuOpen, onDismissRequest = { templateMenuOpen = false }) {
-                    PresetTemplate.entries.forEach { template ->
+                    PresetStore.templates(capabilities).forEach { template ->
                         DropdownMenuItem(
                             text = {
                                 Column {
@@ -1046,7 +1049,7 @@ fun ControllerPresetScreen(
         }
 
         // Controller side switcher
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+        if (twoControllers) SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             SegmentedButton(
                 selected = showLeftPod,
                 onClick = { showLeftPod = true },
@@ -1069,7 +1072,7 @@ fun ControllerPresetScreen(
                 verticalAlignment = Alignment.Top
             ) {
                 VisualControllerPod(
-                    preset = activePreset,
+                    preset = displayPreset,
                     showLeftArrowPod = showLeftPod,
                     selectedButton = selectedButton,
                     pressedButtons = pressedButtons,
@@ -1088,13 +1091,14 @@ fun ControllerPresetScreen(
                         preset = activePreset,
                         button = btn,
                         onUpdatePreset = ::updateActivePreset,
+                        nativeViewer = nativeViewer,
                         modifier = Modifier.padding(20.dp)
                     )
                 }
             }
         } else {
             VisualControllerPod(
-                preset = activePreset,
+                preset = displayPreset,
                 showLeftArrowPod = showLeftPod,
                 selectedButton = selectedButton,
                 pressedButtons = pressedButtons,
@@ -1117,6 +1121,7 @@ fun ControllerPresetScreen(
                 preset = activePreset,
                 button = selectedButton!!,
                 onUpdatePreset = ::updateActivePreset,
+                nativeViewer = nativeViewer,
                 modifier = Modifier
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp)

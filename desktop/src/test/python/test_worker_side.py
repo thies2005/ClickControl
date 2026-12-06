@@ -24,6 +24,8 @@ class SideTest(unittest.TestCase):
         adv = lambda n: types.SimpleNamespace(manufacturer_data={worker.ZWIFT_MANUFACTURER_ID: bytes([n])})
         w = worker.ZwiftBleWorker(pod_mode='right_only')
         self.assertEqual('RIGHT', w.side_for('AA', adv(7)))
+        self.assertEqual('RIGHT', w.side_for('AA', adv(0x0A)))
+        self.assertIsNone(w.side_for('AA', adv(0x0B)))
         self.assertIsNone(w.side_for('AA', adv(8)))
         self.assertIsNone(w.side_for('AA', adv(9)))
         self.assertIsNone(w.side_for('AA', adv(42)))
@@ -39,6 +41,7 @@ class SideTest(unittest.TestCase):
         adv = lambda n: types.SimpleNamespace(manufacturer_data={worker.ZWIFT_MANUFACTURER_ID: bytes([n])})
         both = worker.ZwiftBleWorker(pod_mode='both')
         self.assertEqual('LEFT', both.side_for('02:00:00:00:00:01', adv(0x0B)))
+        self.assertEqual('RIGHT', both.side_for('02:00:00:00:00:02', adv(0x0A)))
         self.assertTrue(worker.is_left_pod(adv(0x0B)))
 
         single_pinned = worker.ZwiftBleWorker(pod_mode='single', pinned_left='02:00:00:00:00:01')
@@ -150,7 +153,7 @@ class ConnectionLifecycleTest(unittest.IsolatedAsyncioTestCase):
         bridge = worker.ZwiftBleWorker(pod_mode='both')
         mac = '02:00:00:00:00:01'
 
-        async def handshake(client, _mac, _is_current, on_packet=None):
+        async def handshake(client, _mac, _is_current, on_packet=None, unlock_reported=None):
             await client.disconnect()
             return True
 
@@ -251,9 +254,9 @@ class ConnectionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             batt_mock.assert_called_once_with(mac, 87, 'gatt')
             self.assertNotIn(mac, bridge.active_clients)
 
-    async def test_right_click_v2_triggers_0x18_after_45s_idle(self):
+    async def test_right_click_v2_triggers_0x18_after_55s_idle(self):
         now = [100.0]
-        bridge = worker.ZwiftBleWorker(pod_mode='right_only', right_idle_reboot_sec=45, clock=lambda: now[0])
+        bridge = worker.ZwiftBleWorker(pod_mode='right_only', clock=lambda: now[0])
         mac = '02:00:00:00:00:10'
         writes = []
 
@@ -277,16 +280,17 @@ class ConnectionLifecycleTest(unittest.IsolatedAsyncioTestCase):
         bridge.connected_macs.add(mac)
         bridge.connected_sides[mac] = 'RIGHT'
 
-        # Not due at 44.9s
-        now[0] = 144.9
+        # Not due at 54.9s
+        now[0] = 154.9
         self.assertFalse(bridge.idle_recovery_due(session))
 
-        # Due at 45.0s -> writes 0x18 with response=False and refreshes session
-        now[0] = 145.0
+        # Due at 55.0s -> writes 0x18 with response=False and refreshes session
+        now[0] = 155.0
         self.assertTrue(bridge.idle_recovery_due(session))
-        with patch.object(worker, 'RIGHT_POD_IDLE_REBOOT_SETTLE_SEC', 0.01), patch.object(worker, 'emit_state'):
+        with patch.object(worker, 'RIGHT_POD_IDLE_REBOOT_SETTLE_SEC', 0.01), patch.object(worker, 'emit_state') as state:
             await bridge._right_pod_idle_reboot_loop(session, interval=0.01)
 
+        state.assert_called_once_with("REFRESHING_RIGHT", mac)
         self.assertEqual([(worker.CONTROL_POINT_CHAR_UUID, b'\x18', False)], writes)
         self.assertTrue(session.refreshing)
         self.assertNotIn(mac, bridge.active_clients)
@@ -389,21 +393,21 @@ class ConnectionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(1, len(session.tasks))
             await bridge.stop()
 
-    def test_probe_idle_cli_defaults_right_idle_reboot_sec_to_45(self):
+    def test_probe_idle_cli_defaults_right_idle_reboot_sec_to_55(self):
         default_args = worker.parse_worker_args([])
-        self.assertEqual(0, default_args.right_idle_reboot_sec)
+        self.assertEqual(55, default_args.right_idle_reboot_sec)
         self.assertFalse(default_args.probe_idle)
 
         probe_args = worker.parse_worker_args(['--probe-idle'])
         self.assertTrue(probe_args.probe_idle)
-        self.assertEqual(45, probe_args.right_idle_reboot_sec)
+        self.assertEqual(55, probe_args.right_idle_reboot_sec)
 
         explicit_args = worker.parse_worker_args(['--probe-idle', '--right-idle-reboot-sec', '30'])
         self.assertTrue(explicit_args.probe_idle)
         self.assertEqual(30, explicit_args.right_idle_reboot_sec)
 
         explicit_worker = worker.ZwiftBleWorker(probe_idle=True)
-        self.assertEqual(45, explicit_worker.right_idle_reboot_sec)
+        self.assertEqual(55, explicit_worker.right_idle_reboot_sec)
 
 
 if __name__ == '__main__':

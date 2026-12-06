@@ -41,6 +41,6 @@ Note on AnkiWeb bridges:
 
 ## Worker protocol & CI
 
-The desktop controller spawns the BLE worker with ownership (`RIGHT_ONLY`, `BOTH`, `ANY_SINGLE`) and pinned-address arguments and reads `STATE`, `PACKET`, and `LOG` records on stdout (`--protocol-version` -> `CLICKCONTROL_BLE_PROTOCOL_3`).
+The desktop controller spawns the BLE worker with a `--pod-mode` (`single`, `right_only` or `both`) and pinned-address arguments, and reads `STATE`, `PACKET`, and `LOG` records on stdout. A native worker binary is only used when `--protocol-version` prints `CLICKCONTROL_BLE_PROTOCOL_5`, the value `DesktopZwiftBleController.supportsSideProtocol` expects; an older binary is skipped in favour of `zwift_ble_worker.py`. Bump both places together (a Python unit test checks that they agree).
 
 Release workflows build and verify Desktop (Linux, macOS, Windows with bundled PyInstaller worker and `--self-test`) and Android (`:app:testDebugUnitTest`, `:app:lintDebug`, signed release APK). Release APKs require explicit release signing credentials without debug fallback. See [AUDIT.md](../AUDIT.md) for current verification coverage.

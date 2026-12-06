@@ -53,8 +53,8 @@ object PodKeepAlivePolicy {
     // Adapted from `idle_recovery_due` / `recover_before_sleep` in
     // benoitzelsmann/swift-click@e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
     // Enabled by default at 45 s after Ubuntu HIL confirmed 64-66 s deep sleep when disabled.
-    const val RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 45
-    const val RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC = 45
+    const val RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 55
+    const val RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC = 55
     const val RIGHT_POD_IDLE_REBOOT_SETTLE_MS = 300L
     val VOLATILE_IDLE_REBOOT_COMMAND = byteArrayOf(0x18)
 
@@ -103,8 +103,8 @@ object PodKeepAlivePolicy {
     ): SessionPhase = when {
         isSilent(silenceThresholdMs, silentMs) -> SessionPhase.SILENT
         ageMs < SUSPECT_AFTER_MS -> SessionPhase.STARTING
-        !trafficAfterBoot -> SessionPhase.SUSPECTED_LOCKED
         unlockRequestSeen && ageMs >= REFRESH_AT_MS -> SessionPhase.REFRESH_BEFORE_LIMIT
+        !trafficAfterBoot -> SessionPhase.SUSPECTED_LOCKED
         else -> SessionPhase.ALIVE
     }
 

@@ -141,6 +141,24 @@ class WaylandInputTest {
         assertTrue(runner.calls.any { it == listOf("ydotool", "key", "107:1") })
     }
 
+    @Test fun repeatedArrowTapsReleaseEvenWhenFocusChangesDuringKeyDown() {
+        val calls = mutableListOf<List<String>>()
+        var allowed = true
+        val runner = object : InputCommandRunner {
+            override fun run(args: List<String>, environment: Map<String, String>, timeoutMs: Long): String {
+                calls += args
+                if (args.last() == "103:1") allowed = false
+                return ""
+            }
+            override fun start(args: List<String>): Process = error("unexpected")
+        }
+        val backend = WaylandInputBackend(runner, mapOf("YDOTOOL_SOCKET" to "/external")) { false }
+        val guarded = GuardedInputDriver(backend) { allowed }
+        val config = InputConfig(key = PortableKey.UP, repeatWhileHeld = true)
+        performInput(guarded, MappedTargetAction.KEYBOARD_INPUT, config, Rectangle(1, 1))
+        assertEquals(listOf("103:1", "103:0"), calls.filter { it.size > 2 }.map { it.last() })
+    }
+
     @Test fun missingYdotoolBinaryReportsClearInstallError() {
         val runner = object : InputCommandRunner {
             override fun run(args: List<String>, environment: Map<String, String>, timeoutMs: Long): String {

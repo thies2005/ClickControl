@@ -6,6 +6,7 @@ import com.ankiride.bridge.core.LogCategory
 import com.ankiride.bridge.core.MappingPreset
 import java.awt.BasicStroke
 import java.awt.Color
+import java.awt.Menu
 import java.awt.MenuItem
 import java.awt.PopupMenu
 import java.awt.RenderingHints
@@ -41,8 +42,8 @@ internal data class TraySnapshot(
         get() = when {
             !running -> "Stopped"
             bleState == BleConnectionState.CONNECTED_BOTH_PODS -> "Both connected"
-            bleState == BleConnectionState.CONNECTED_RIGHT_ONLY -> "Right connected"
-            bleState == BleConnectionState.CONNECTED_LEFT_ONLY -> "Left connected"
+            bleState == BleConnectionState.CONNECTED_RIGHT_ONLY -> "A/B connected"
+            bleState == BleConnectionState.CONNECTED_LEFT_ONLY -> "4-Arrow connected"
             bleState == BleConnectionState.HANDSHAKING || bleState == BleConnectionState.CONNECTING -> "Connecting"
             bleState == BleConnectionState.ERROR -> "Error"
             else -> "Scanning"
@@ -204,12 +205,14 @@ internal class DesktopTrayController(
         })
         if (snapshot.presets.isNotEmpty()) {
             popup.addSeparator()
+            val activePreset = Menu("Active Preset")
             snapshot.presets.forEach { (id, name) ->
                 val mark = if (id == snapshot.activePresetId) "● " else "○ "
-                popup.add(MenuItem("$mark$name").apply {
+                activePreset.add(MenuItem("$mark$name").apply {
                     addActionListener { SwingUtilities.invokeLater { onSelectPreset(id) } }
                 })
             }
+            popup.add(activePreset)
         }
         popup.addSeparator()
         popup.add(MenuItem(if (snapshot.hudEnabled) "Hide Floating HUD" else "Show Floating HUD").apply {
