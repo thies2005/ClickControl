@@ -31,6 +31,38 @@ See [Setup](docs/SETUP.md), [Development](docs/DEVELOPMENT.md), and [Troubleshoo
 - The refreshed tray icon uses a directional pad with transparent cutouts, a gray idle state, an amber scanning state and a green connection indicator. Codex verified the artwork at 16 px and checked the live GNOME tray registration and the idle and scanning pixmaps.
 - Smoke tests against an extracted Ubuntu `.deb` confirmed that Option B accepted the OpenBikeControl device-status and AppInfo exchange with a test client and closed its listener when switched to Document Scrolling. Option C kept the listener closed and reopened the existing instance from the tray and from a second launch. Both profiles started the packaged BLE worker, wrote logs with mode `0600` and stopped without a spurious worker error.
 
+## Swift-click adoption hardening sprint (6 December 2026)
+
+Selective vertical adoption of BLE, OpenBikeControl protocol, gesture-engine, and blind-click safety improvements from `benoitzelsmann/swift-click` (`e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9`, GPL-3.0; TI OAD keep-awake explicitly rejected) on branch `swift-click-adoption`:
+
+- **WP-1 — Click V1 protobuf decode, battery parsing & pod table (`:core`)**: Fixed `0x37` `ClickKeyPadStatus` protobuf decoding (default `0` = pressed, `1` = released; wire types `0`/`1`/`2`/`5` with bounds checks), added `0x19 0x10 <percent>` battery notification parsing, unified Zwift company ID `0x094A` pod constants in `ZwiftPods.kt`, and added bit-wise Click V1 rocker translation.
+- **WP-2 — Byte-exact OpenBikeControl server (`:core`, Desktop & Android)**: Consolidated both platforms onto `OpenBikeControlServer` + `OpenBikeFrameReader` with exact-byte framing (`0x00` keepalive, `0x04` AppInfo with `version == 1` & length `<= 32`, `0x03` 3-byte haptic skip), per-frame 5 s deadline, 10 s `IDENTIFY_TIMEOUT`, `MAX_CLIENTS = 8` (non-MyWhoosh evicted first), same-host MyWhoosh deduplication, `supports(opcode)` capability filtering, per-button serialization + `commandGeneration` / 5 s staleness guard, 30 s `02 ff 01` heartbeat, `SO_KEEPALIVE`, and ephemeral port `0` fallback with dynamic mDNS publication.
+- **WP-3 — True hold semantics & monotonic gesture engine (`:core`, Desktop & Android)**: Added `OpenBikeControlServer.holdAction` (`[0x01, opcode, 0x01]` -> hold loop -> guaranteed `[0x01, opcode, 0x00]` in `NonCancellable` `finally` on release, cancellation, disconnect, generation change, or 30 s safety cap). Migrated `ZwiftGestureEngine` to an injectable monotonic clock (`System.nanoTime()`), press-start `ButtonPressProfile` snapshots (mid-press preset switches complete cleanly), configurable per-preset `GestureTimingConfig`, zero-latency-when-unbound `DOUBLE_TAP`, threshold-firing `LONG_PRESS` preserved, `LONG_PRESS` suppressed during holdable steering presses, `reset(suppressHeld = true)`, and resilient per-entry `PresetStore.deserialize`.
+- **WP-4 — Desktop Python worker parity & BLE link hygiene**: Eliminated unconditional 55 s left-pod teardown in `zwift_ble_worker.py` (now mirrors `PodKeepAlivePolicy`: unlock-gated 4-Arrow `0x0B` refresh, deferred while any button is held); aligned pod-selection IDs with `ZwiftPods.kt` (`0x0A` added, unpinned Play `0x02`/`0x03` excluded); added monotonic `last_button_at` stamped on notification arrival, bounded notification queue (`maxsize=256`) emitting `RESET` on overflow, 15 s GATT `0x2A19` battery health probe under per-device `gatt_lock`, fresh `BleakScanner.find_device_by_filter` before connect, and cross-OS `address_usable` pin validation.
+- **WP-5 — Right Click V2 `0x18` volatile idle reboot (HIL-gated)**: Implemented shared `PodKeepAlivePolicy.isRightPodIdleRebootDue` (strictly `0x0A` Click V2 right, never Click V1 `0x09`) wired on both Android (`ZwiftBleController`, armed strictly after CCCD + `RideOn` handshake) and Desktop (`zwift_ble_worker.py`, with `gatt_lock` double-check, `response=False` `0x18` write, 300 ms settle, and `--probe-idle` diagnostic flag). Persisted `rightPodIdleRebootSec` defaults to **`0` (disabled)** pending physical hardware sign-off, with an experimental `0 <-> 45 s` toggle in Android and Desktop Settings.
+- **WP-6 — Optional foreground window / package click guard**: Added nullable `targetWindow` (Desktop) and `targetPackage` (Android) to `InputConfig` (default `null` for unrestricted legacy behavior, persisted in `PresetStore` v3). Desktop probes active window (`xdotool`/`osascript`/PowerShell) with a strict 500 ms subprocess timeout and logs clearly when Wayland cannot query foreground windows; Android checks `rootInActiveWindow?.packageName`.
+- **WP-7 — Verification & attribution**: Verified **87** `:core` tests, **83** `:app` debug unit tests, **126** `:desktop` tests, **16** Python worker tests, **11** release-script tests, Android `lintDebug` + `assembleDebug`, desktop `jar` + headless `--self-test` (`SELF_TEST_OK`). All adapted modules carry GPL-3.0 provenance comments referencing `benoitzelsmann/swift-click@e517a2d`.
+
+## Physical Hardware Verification Checklist (Pending HIL Sign-Off)
+
+Run on physical Click V2 right (`0x0A`) and left 4-Arrow (`0x0B`) pucks with live MyWhoosh and Anki:
+
+1. **Right Click V2 90 s idle test on Anki (`0x18` HIL probe)**:
+   - Run `python3 desktop/src/main/resources/ble/zwift_ble_worker.py --probe-idle` (or enable the `45 s` Right Click V2 idle-sleep toggle in Settings).
+   - Connect right Click V2, press a button in Anki, then leave idle for 90 s.
+   - Verify exact `0x18` write timestamp at ~45 s, clean reconnect latency, no alarming disconnect error, and immediate button response at 90 s.
+   - Verify holding a button across the 45 s mark suppresses `0x18` until released.
+2. **MyWhoosh OpenBikeControl shifting, 5 s steer hold & restart recovery**:
+   - Connect MyWhoosh via mDNS (`_openbikecontrol._tcp.local.`). Confirm gear up/down pulses (`0x01`/`0x02`) and capability filtering.
+   - Hold Steer Left (`0x18`) / Steer Right (`0x19`) for 5 s: verify continuous steering without firing any unintended `LONG_PRESS`, and immediate steering stop on release (plus clean release if the puck disconnects mid-hold).
+   - Force-close and restart MyWhoosh mid-session: verify same-host dedup drops the stale socket and no burst of queued shifts fires on reconnect.
+3. **Dual-puck Ride + Anki (`BOTH_CONTROLLERS`) left-pod refresh**:
+   - Connect right Click V2 (`0x0A`) + left 4-Arrow (`0x0B`).
+   - If unlocked by Zwift, confirm left pod is NOT disconnected at 45–55 s.
+   - If locked (unlock request seen), hold a left-pod button across the 45 s threshold and confirm refresh is deferred until button release.
+4. **Foreground click/tap guard**:
+   - Configure a Screen Click/Tap with a target window/package (e.g. `com.ichi2.anki` on Android or `Anki` on X11/macOS/Windows); verify it fires when focused and logs a non-fatal skip when another app is focused (and on Ubuntu Wayland logs the Wayland unavailability notice).
+
 ## Blocked / still requiring real-environment testing
 
 - **Physical BLE hardware**: Pairing, button delivery, sleep and reconnection with the intended controllers on Android and Linux BlueZ still need a hardware check.

@@ -489,7 +489,7 @@ class DesktopZwiftBleController(
     }
 
     fun emitSimulatedGesture(button: ClickButton, pressType: PressType) {
-        val event = ButtonGestureEvent(button, pressType, System.currentTimeMillis())
+        val event = ButtonGestureEvent(button, pressType, ZwiftGestureEngine.defaultMonotonicClockMs())
         DiagnosticLogger.info(
             LogCategory.BLE,
             "Simulated gesture emitted: ${button.displayName} (${pressType.name})"
