@@ -1,9 +1,16 @@
 package com.ankiride.bridge.mywhoosh
 
+import com.ankiride.bridge.core.DiagnosticLogger
 import com.ankiride.bridge.core.MyWhooshAction
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -11,43 +18,103 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.Timeout
+import java.io.IOException
 import java.io.InputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 
+/**
+ * Loopback coverage of the desktop wiring around the shared OpenBikeControl server: the port that
+ * is actually bound is the one handed to mDNS, and a MyWhoosh that names itself gets the commands.
+ * The server's own rules are pinned down in `:core`.
+ */
 class OpenBikeControlClientTest {
 
-    private class NoOpMdnsAdvertiser : DesktopMdnsAdvertiser() {
-        override fun registerOpenBikeService(port: Int) {}
-        override fun unregister() {}
-        override fun close() {}
+    /** Loopback sockets block; a regression must fail, not hang the build. */
+    @get:Rule
+    val timeout: Timeout = Timeout.seconds(60)
+
+    /** Stands in for JmDNS: records the port the shared server asks the platform to advertise. */
+    private class RecordingAdvertiser : DesktopMdnsAdvertiser() {
+        val registered = mutableListOf<Int>()
+        var unregistered = 0
+
+        override fun registerOpenBikeService(port: Int) {
+            registered += port
+        }
+
+        override fun unregister() {
+            unregistered++
+        }
+
+        override fun close() = unregister()
+    }
+
+    companion object {
+        private val HEARTBEAT = byteArrayOf(0x02, 0xFF.toByte(), 0x01)
+
+        private fun button(action: MyWhooshAction, state: Int) =
+            byteArrayOf(0x01, action.openBikeOpcode, state.toByte())
+
+        /** `04 01 <id> <ver> <buttons>`: the frame a client names itself with. */
+        private fun appInfo(appId: String, version: String, vararg buttons: Int): ByteArray {
+            val id = appId.toByteArray(Charsets.UTF_8)
+            val ver = version.toByteArray(Charsets.UTF_8)
+            return byteArrayOf(
+                0x04, 0x01, id.size.toByte(), *id, ver.size.toByte(), *ver,
+                buttons.size.toByte(), *buttons.map { it.toByte() }.toByteArray()
+            )
+        }
     }
 
     private lateinit var client: OpenBikeControlClient
+    private lateinit var advertiser: RecordingAdvertiser
+    private val sockets = mutableListOf<Socket>()
 
     @Before
     fun setUp() {
-        client = OpenBikeControlClient(mdnsAdvertiser = NoOpMdnsAdvertiser())
+        advertiser = RecordingAdvertiser()
+        client = OpenBikeControlClient(mdnsAdvertiser = advertiser)
     }
 
     @After
     fun tearDown() {
+        sockets.forEach { runCatching { it.close() } }
         client.stopServer()
     }
 
-    private suspend fun awaitServerPort(server: OpenBikeControlClient, timeoutMs: Long = 2000L): Int {
-        val field = OpenBikeControlClient::class.java.getDeclaredField("serverSocket")
-        field.isAccessible = true
-        val start = System.currentTimeMillis()
-        while (System.currentTimeMillis() - start < timeoutMs) {
-            val srv = field.get(server) as? ServerSocket
-            if (srv != null && srv.localPort > 0) {
-                return srv.localPort
-            }
-            delay(25L)
+    private suspend fun awaitBound(server: OpenBikeControlClient): Int {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (server.boundPort() == null && System.currentTimeMillis() < deadline) {
+            delay(10L)
         }
-        error("Timed out waiting for OpenBikeControl server to bind port")
+        return server.boundPort() ?: error("Timed out waiting for OpenBikeControl server to bind port")
+    }
+
+    /**
+     * Waits for a condition. Where several things are asserted about the clients afterwards, it
+     * waits for a flow: those are the last to be written when a client comes or goes, unlike the
+     * lock-free `connectedClientCount()`, which may already have moved on.
+     */
+    private suspend fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (!condition() && System.currentTimeMillis() < deadline) {
+            delay(10L)
+        }
+        val recent = DiagnosticLogger.logs.value.takeLast(25).joinToString("\n") { "[${it.category}] ${it.message}" }
+        assertTrue("timed out waiting for $what; last error=${client.lastServerErrorFlow.value}; log:\n$recent", condition())
+    }
+
+    private fun connect(port: Int): Socket = Socket().apply {
+        soTimeout = 5_000
+        tcpNoDelay = true
+        connect(InetSocketAddress("127.0.0.1", port), 5_000)
+        sockets += this
     }
 
     private fun readExact(input: InputStream, length: Int): ByteArray {
@@ -55,33 +122,36 @@ class OpenBikeControlClientTest {
         var total = 0
         while (total < length) {
             val r = input.read(buf, total, length - total)
-            if (r < 0) break
+            if (r < 0) throw IOException("the server closed the connection after $total of $length bytes")
             total += r
         }
-        assertEquals(length, total)
         return buf
+    }
+
+    private fun identify(socket: Socket, appId: String = "mywhoosh", version: String = "5.7.0", vararg buttons: Int) {
+        socket.getOutputStream().apply {
+            write(appInfo(appId, version, *buttons))
+            flush()
+        }
     }
 
     @Test
     fun stopBeforeScheduledStartPreventsLateBind() {
-        val scheduler = kotlinx.coroutines.test.TestCoroutineScheduler()
-        val workerScope = kotlinx.coroutines.CoroutineScope(
-            kotlinx.coroutines.test.StandardTestDispatcher(scheduler) + kotlinx.coroutines.SupervisorJob()
-        )
-        val server = OpenBikeControlClient(mdnsAdvertiser = NoOpMdnsAdvertiser(), scope = workerScope)
+        val scheduler = TestCoroutineScheduler()
+        val workerScope = CoroutineScope(StandardTestDispatcher(scheduler) + SupervisorJob())
+        val server = OpenBikeControlClient(mdnsAdvertiser = advertiser, scope = workerScope)
         repeat(3) {
-            server.startServer(0, bindLocalhostOnly = true)
-            val jobField = server.javaClass.getDeclaredField("acceptJob").apply { isAccessible = true }
-            val firstJob = jobField.get(server)
-            server.startServer(0, bindLocalhostOnly = true)
-            org.junit.Assert.assertSame(firstJob, jobField.get(server))
+            assertTrue(server.startServer(0, bindLocalhostOnly = true))
+            assertFalse("a second start while one is pending does nothing", server.startServer(0, bindLocalhostOnly = true))
             server.stopServer()
+            // Only now does the scope get to run the start that was scheduled before the stop.
+            scheduler.advanceUntilIdle()
+            assertNull(server.boundPort())
+            assertFalse(server.isServerRunningFlow.value)
+            assertFalse(server.hasConnectedClients())
         }
-        scheduler.runCurrent()
-        val socketField = server.javaClass.getDeclaredField("serverSocket").apply { isAccessible = true }
-        org.junit.Assert.assertNull(socketField.get(server))
-        assertFalse(server.hasConnectedClients())
-        workerScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+        assertTrue("nothing was ever advertised", advertiser.registered.isEmpty())
+        workerScope.coroutineContext[Job]?.cancel()
     }
 
     @Test
@@ -104,83 +174,74 @@ class OpenBikeControlClientTest {
     }
 
     @Test
-    fun testServerLifecycleAndHandshakeAndDispatches() = runBlocking(Dispatchers.IO) {
-        client.startServer(0)
-        val port = awaitServerPort(client)
+    fun testServerLifecycleAndHandshakeAndDispatches() = runBlocking {
+        assertTrue(client.startServer(0))
+        val port = awaitBound(client)
         assertTrue(port > 0)
+        assertEquals("the port advertised is the port actually bound", listOf(port), advertiser.registered)
+        assertTrue(client.isServerRunningFlow.value)
 
         assertFalse(client.hasConnectedClients())
         assertEquals(0, client.connectedClientCount())
+        assertNull(client.supports(MyWhooshAction.SHIFT_UP))
 
-        val socket = Socket("127.0.0.1", port)
-        socket.soTimeout = 3000
+        val socket = connect(port)
         val input = socket.getInputStream()
         val output = socket.getOutputStream()
 
-        // 1. Handshake: Server sends 0x02 Device Status [0x02, 0x64, 0x01] upon connect
-        val handshake = readExact(input, 3)
-        assertArrayEquals(byteArrayOf(0x02, 0x64, 0x01), handshake)
-
-        delay(50L)
+        // 1. Handshake: the server sends the status packet 02 ff 01 upon connect.
+        assertArrayEquals(HEARTBEAT, readExact(input, 3))
+        awaitTrue("the client to be counted") { client.connectedClientCountFlow.value == 1 }
         assertTrue(client.hasConnectedClients())
-        assertEquals(1, client.connectedClientCount())
+        assertFalse(client.hasMyWhooshClient())
 
-        // 2. Test SHIFT_UP action: press + 90ms hold + release
+        // A socket that has not named itself as MyWhoosh is not sent commands.
+        assertFalse(client.sendAction("127.0.0.1", port, MyWhooshAction.SHIFT_UP))
+        assertNull(client.connectedAppInfo.value)
+
+        // 5. A 0x04 application information packet names the client; its id is matched case-insensitively.
+        // Format: [0x04, ver=1, idLen=8, "MyWhoosh", verLen=5, "3.4.1", btnCount=0]
+        identify(socket, appId = "MyWhoosh", version = "3.4.1")
+        awaitTrue("MyWhoosh to be recognised") { client.connectedAppInfo.value == "MyWhoosh v3.4.1" }
+        assertTrue(client.hasMyWhooshClient())
+        assertTrue(client.supports(MyWhooshAction.SHIFT_UP) == true)
+
+        // 2. Test SHIFT_UP action: press + hold + release
         val deliveredShiftUp = client.sendAction("127.0.0.1", port, MyWhooshAction.SHIFT_UP)
         assertTrue(deliveredShiftUp)
-        val shiftUpBytes = readExact(input, 6)
-        assertArrayEquals(byteArrayOf(0x01, 0x01, 0x01, 0x01, 0x01, 0x00), shiftUpBytes)
+        assertArrayEquals(
+            button(MyWhooshAction.SHIFT_UP, 1) + button(MyWhooshAction.SHIFT_UP, 0),
+            readExact(input, 6)
+        )
 
         // 3. Test SHIFT_DOWN action
         val deliveredShiftDown = client.sendAction("127.0.0.1", port, MyWhooshAction.SHIFT_DOWN)
         assertTrue(deliveredShiftDown)
-        val shiftDownBytes = readExact(input, 6)
-        assertArrayEquals(byteArrayOf(0x01, 0x02, 0x01, 0x01, 0x02, 0x00), shiftDownBytes)
+        assertArrayEquals(
+            button(MyWhooshAction.SHIFT_DOWN, 1) + button(MyWhooshAction.SHIFT_DOWN, 0),
+            readExact(input, 6)
+        )
 
         // 4. Test STEER_LEFT (0x18), STEER_RIGHT (0x19), EMOTE (0x20)
-        assertTrue(client.sendAction("127.0.0.1", port, MyWhooshAction.STEER_LEFT))
-        assertArrayEquals(byteArrayOf(0x01, 0x18, 0x01, 0x01, 0x18, 0x00), readExact(input, 6))
+        for (action in listOf(MyWhooshAction.STEER_LEFT, MyWhooshAction.STEER_RIGHT, MyWhooshAction.EMOTE)) {
+            assertTrue(action.name, client.sendAction("127.0.0.1", port, action))
+            assertArrayEquals(action.name, button(action, 1) + button(action, 0), readExact(input, 6))
+        }
 
-        assertTrue(client.sendAction("127.0.0.1", port, MyWhooshAction.STEER_RIGHT))
-        assertArrayEquals(byteArrayOf(0x01, 0x19, 0x01, 0x01, 0x19, 0x00), readExact(input, 6))
-
-        assertTrue(client.sendAction("127.0.0.1", port, MyWhooshAction.EMOTE))
-        assertArrayEquals(byteArrayOf(0x01, 0x20, 0x01, 0x01, 0x20, 0x00), readExact(input, 6))
-
-        // 5. Test 0x04 AppInfo packet parsing
-        // Format: [0x04, ver=1, idLen=8, "MyWhoosh", verLen=5, "3.4.1", btnCount=2, 0x01, 0x02]
-        val appIdBytes = "MyWhoosh".toByteArray(Charsets.UTF_8)
-        val appVerBytes = "3.4.1".toByteArray(Charsets.UTF_8)
-        val appInfoPacket = byteArrayOf(
-            0x04,
-            0x01,
-            appIdBytes.size.toByte(),
-            *appIdBytes,
-            appVerBytes.size.toByte(),
-            *appVerBytes,
-            0x02,
-            0x01,
-            0x02
-        )
-        output.write(appInfoPacket)
+        // 6. A 0x03 haptic echo (a type byte and a 3-byte payload) is consumed byte-exactly: a
+        // second identification sent right after it is still read in sync.
+        output.write(byteArrayOf(0x03, 0x01, 0x02, 0x03))
         output.flush()
-
-        delay(100L)
-        assertEquals("MyWhoosh v3.4.1", client.connectedAppInfo.value)
-
-        // 6. Test 0x03 Haptic ACK packet handling
-        val hapticAckPacket = byteArrayOf(0x03, 0x01, 0x02)
-        output.write(hapticAckPacket)
-        output.flush()
-        delay(50L)
+        identify(socket, appId = "mywhoosh", version = "5.7.0")
+        awaitTrue("the re-identification after the haptic echo") { client.connectedAppInfo.value == "mywhoosh v5.7.0" }
 
         // 7. Test client disconnect
         socket.close()
-        delay(100L)
-
-        assertEquals(0, client.connectedClientCount())
+        awaitTrue("the client to be forgotten") { client.connectedClientCountFlow.value == 0 }
         assertFalse(client.hasConnectedClients())
+        assertFalse(client.hasMyWhooshClient())
         assertNull(client.connectedAppInfo.value)
+        assertNull(client.supports(MyWhooshAction.SHIFT_UP))
     }
 
     @Test
@@ -190,50 +251,44 @@ class OpenBikeControlClientTest {
     }
 
     @Test
-    fun testMaxConnectedClientsEnforcedAndOldestEvicted() = runBlocking(Dispatchers.IO) {
-        client.startServer(0, bindLocalhostOnly = true)
-        val port = awaitServerPort(client)
-        assertTrue(port > 0)
+    fun testMaxClientsEvictsTheOldestNonMyWhooshAndKeepsMyWhoosh() = runBlocking {
+        assertTrue(client.startServer(0, bindLocalhostOnly = true))
+        val port = awaitBound(client)
+        val max = OpenBikeControlClient.MAX_CLIENTS
 
-        // Verify bindLocalhostOnly bound to 127.0.0.1
-        val srvField = OpenBikeControlClient::class.java.getDeclaredField("serverSocket")
-        srvField.isAccessible = true
-        val srvSocket = srvField.get(client) as ServerSocket
-        assertEquals("127.0.0.1", srvSocket.inetAddress.hostAddress)
-
-        val sockets = mutableListOf<Socket>()
         try {
-            // Connect 6 clients sequentially
-            for (i in 1..6) {
-                val s = Socket("127.0.0.1", port)
-                sockets.add(s)
-                delay(40L)
+            // Full, with a MyWhoosh in the middle of unnamed clients.
+            val first = (0 until max).map { index ->
+                connect(port).also { socket ->
+                    assertArrayEquals(HEARTBEAT, readExact(socket.getInputStream(), 3))
+                    if (index == 3) identify(socket)
+                }
             }
-            delay(100L)
+            awaitTrue("MyWhoosh to be recognised") { client.hasMyWhooshClient() }
+            awaitTrue("every slot to be taken") { client.connectedClientCount() == max }
 
-            // MAX_CONNECTED_CLIENTS is 4
-            assertEquals(4, client.connectedClientCount())
-            assertEquals(OpenBikeControlClient.MAX_CONNECTED_CLIENTS, client.connectedClientCount())
+            // Full: the newcomer takes the slot of the oldest client that is not MyWhoosh.
+            val newcomer = connect(port)
+            assertArrayEquals(HEARTBEAT, readExact(newcomer.getInputStream(), 3))
+            awaitTrue("the count to settle at the maximum") { client.connectedClientCount() == max }
+            assertEquals(-1, first[0].getInputStream().read())
+            assertTrue(client.hasMyWhooshClient())
 
-            // Server-side socket timeout must be CLIENT_SO_TIMEOUT_MS (60,000 ms)
-            val field = OpenBikeControlClient::class.java.getDeclaredField("connectedClients")
-            field.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            val serverSockets = field.get(client) as List<Socket>
-            assertEquals(4, serverSockets.size)
-            for (ss in serverSockets) {
-                assertEquals(OpenBikeControlClient.CLIENT_SO_TIMEOUT_MS, ss.soTimeout)
+            // Still full: the next oldest one that is not MyWhoosh goes, MyWhoosh stays.
+            val last = connect(port)
+            assertArrayEquals(HEARTBEAT, readExact(last.getInputStream(), 3))
+            awaitTrue("the count to settle at the maximum") { client.connectedClientCount() == max }
+            assertEquals(-1, first[1].getInputStream().read())
+            assertEquals(1, client.connectedClients().count { it.appId == "mywhoosh" })
+            // Accepted sockets use SO_KEEPALIVE, and never block a read forever.
+            for (accepted in client.connectedClients()) {
+                assertTrue(accepted.keepAlive)
+                assertTrue(accepted.soTimeoutMs.toString(), accepted.soTimeoutMs in 1..OpenBikeControlClient.CLIENT_SO_TIMEOUT_MS)
             }
 
-            // Oldest sockets (0 and 1) were evicted/closed by server
-            val in0 = sockets[0].getInputStream()
-            readExact(in0, 3) // initial handshake
-            val buf = ByteArray(10)
-            assertEquals(-1, in0.read(buf)) // server closed socket
-
-            val in1 = sockets[1].getInputStream()
-            readExact(in1, 3)
-            assertEquals(-1, in1.read(buf))
+            // MyWhoosh, fourth in line, kept its place the whole time.
+            assertTrue(client.sendAction("127.0.0.1", port, MyWhooshAction.SHIFT_UP))
+            assertArrayEquals(button(MyWhooshAction.SHIFT_UP, 1) + button(MyWhooshAction.SHIFT_UP, 0), readExact(first[3].getInputStream(), 6))
         } finally {
             sockets.forEach { runCatching { it.close() } }
         }

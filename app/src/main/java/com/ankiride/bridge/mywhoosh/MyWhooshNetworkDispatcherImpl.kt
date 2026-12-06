@@ -15,7 +15,8 @@ class MyWhooshNetworkDispatcherImpl(
 
     override suspend fun dispatch(action: MyWhooshAction, config: AppConfiguration): Boolean {
         // 1. Official native OpenBikeControl TCP channel is primary (low latency, zero permissions needed).
-        if (client.hasConnectedClients()) {
+        // Only a client that named itself as MyWhoosh is sent commands; a socket that has not is no connection yet.
+        if (client.hasMyWhooshClient()) {
             val deliveredNetwork = client.sendAction("127.0.0.1", config.openBikeServerPort, action)
             if (deliveredNetwork) return true
         }
@@ -37,9 +38,11 @@ class MyWhooshNetworkDispatcherImpl(
         if (err != null) {
             DiagnosticLogger.error(LogCategory.MYWHOOSH, "Shift blocked ($action): $err")
         } else {
+            // The port actually in use, which differs from the configured one when that was taken.
+            val port = client.boundPort() ?: config.openBikeServerPort
             DiagnosticLogger.warn(
                 LogCategory.MYWHOOSH,
-                "Shift ignored ($action): MyWhoosh is not connected yet. Open MyWhoosh → Devices → Controllers and select '${OpenBikeProtocol.SERVICE_NAME_ANDROID}' (port ${config.openBikeServerPort})."
+                "Shift ignored ($action): MyWhoosh is not connected yet. Open MyWhoosh → Devices → Controllers and select '${OpenBikeProtocol.SERVICE_NAME_ANDROID}' (port $port)."
             )
         }
         return false

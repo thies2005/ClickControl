@@ -11,7 +11,8 @@ class DesktopMyWhooshDispatcher(
 ) : MyWhooshActionDispatcher {
 
     override suspend fun dispatch(action: MyWhooshAction, config: AppConfiguration): Boolean {
-        if (openBikeClient.hasConnectedClients()) {
+        // Only a client that named itself as MyWhoosh is sent commands; a socket that has not is no connection yet.
+        if (openBikeClient.hasMyWhooshClient()) {
             val delivered = openBikeClient.sendAction("127.0.0.1", config.openBikeServerPort, action)
             if (delivered) return true
         }

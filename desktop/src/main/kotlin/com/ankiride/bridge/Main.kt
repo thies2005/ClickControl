@@ -322,7 +322,9 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
                     )
                     openBikeClient.stopServer()
                 }
-            } else if (!openBikeClient.isServerRunningFlow.value || openBikeClient.boundPort() != cfg.openBikeServerPort) {
+            } else if (!openBikeClient.isServerRunningFlow.value || openBikeClient.requestedPort() != cfg.openBikeServerPort) {
+                // Compared against the requested port, not the bound one: when the configured port
+                // is taken the server listens on a free one, and that is not a reason to rebind again.
                 openBikeClient.stopServer()
                 openBikeClient.startServer(cfg.openBikeServerPort)
             }

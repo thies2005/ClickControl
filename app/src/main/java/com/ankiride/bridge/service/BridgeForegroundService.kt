@@ -148,7 +148,9 @@ class BridgeForegroundService : Service() {
                 DiagnosticLogger.info(LogCategory.MYWHOOSH, "Stopping OpenBikeControl server (preset does not use MyWhoosh)")
                 server.stopServer()
             }
-        } else if (!server.isServerRunningFlow.value || server.boundPort() != currentConfig.openBikeServerPort) {
+        } else if (!server.isServerRunningFlow.value || server.requestedPort() != currentConfig.openBikeServerPort) {
+            // Compared against the requested port, not the bound one: when the configured port
+            // is taken the server listens on a free one, and that is not a reason to rebind again.
             server.stopServer()
             server.startServer(currentConfig.openBikeServerPort)
         }
