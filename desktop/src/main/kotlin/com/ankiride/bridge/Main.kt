@@ -76,7 +76,9 @@ fun runHeadlessSelfTest() {
         "ZwiftPacketParser failed on Z packet: expected ${ClickButton.Z.bitmask}, got $parsedMaskZ"
     }
 
-    val shiftUpLegacy = byteArrayOf(0x37, 0x08, 0x00)
+    // A Click v1 key-pad status is protobuf: '+' is field 1 and '-' field 2, 0 is pressed and a
+    // field that is left out is pressed as well. So '+' held is `37 10 01` and '-' held `37 08 01`.
+    val shiftUpLegacy = byteArrayOf(0x37, 0x10, 0x01)
     val shiftUpMask = ZwiftPacketParser.parseActiveButtonMask(shiftUpLegacy)
     check(shiftUpMask == ClickButton.SHIFT_UP_RIGHT.bitmask) {
         "ZwiftPacketParser failed on 0x37 Shift Up: expected ${ClickButton.SHIFT_UP_RIGHT.bitmask}, got $shiftUpMask"
@@ -86,6 +88,13 @@ fun runHeadlessSelfTest() {
     val shiftDownMask = ZwiftPacketParser.parseActiveButtonMask(shiftDownLegacy)
     check(shiftDownMask == ClickButton.SHIFT_DOWN_LEFT.bitmask) {
         "ZwiftPacketParser failed on 0x37 Shift Down: expected ${ClickButton.SHIFT_DOWN_LEFT.bitmask}, got $shiftDownMask"
+    }
+    // Letting go of both rockers reports neither pressed, and a bare 0x37 is both still held.
+    val releasedMask = ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37, 0x08, 0x01, 0x10, 0x01))
+    check(releasedMask == 0) { "ZwiftPacketParser failed on 0x37 all released: expected 0, got $releasedMask" }
+    val bothMask = ZwiftPacketParser.parseActiveButtonMask(byteArrayOf(0x37))
+    check(bothMask == (ClickButton.SHIFT_UP_RIGHT.bitmask or ClickButton.SHIFT_DOWN_LEFT.bitmask)) {
+        "ZwiftPacketParser failed on bare 0x37: expected both rockers, got $bothMask"
     }
     println("✓ ZwiftPacketParser verification passed")
 
