@@ -75,10 +75,10 @@ class DesktopActionRouterTest {
             listOf(
                 MyWhooshAction.SHIFT_UP,
                 MyWhooshAction.SHIFT_DOWN,
-                MyWhooshAction.STEER_LEFT,
-                MyWhooshAction.STEER_RIGHT,
                 MyWhooshAction.TOGGLE_CAMERA,
-                MyWhooshAction.EMOTE
+                MyWhooshAction.HUD_TOGGLE,
+                MyWhooshAction.SHIFT_UP,
+                MyWhooshAction.SHIFT_DOWN
             ),
             myWhooshDispatcher.dispatchedActions
         )

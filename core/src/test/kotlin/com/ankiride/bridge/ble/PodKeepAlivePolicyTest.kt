@@ -10,7 +10,7 @@ class PodKeepAlivePolicyTest {
 
     @Test
     fun rightClickV2TriggersAfter45sIdleWhenNotHeld() {
-        assertEquals(0, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC)
+        assertEquals(45, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC)
         assertEquals(45, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC)
         assertEquals(300L, PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_SETTLE_MS)
         assertArrayEquals(byteArrayOf(0x18), PodKeepAlivePolicy.VOLATILE_IDLE_REBOOT_COMMAND)
@@ -40,11 +40,11 @@ class PodKeepAlivePolicyTest {
     }
 
     @Test
-    fun defaultZeroDisablesRightPodIdleReboot() {
+    fun zeroDisablesRightPodIdleReboot() {
         assertFalse(
             PodKeepAlivePolicy.isRightPodIdleRebootDue(
                 podType = ZwiftPods.CLICK_V2_RIGHT,
-                idleRebootSec = PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
+                idleRebootSec = 0,
                 nowMonotonicMs = 1_000_000L,
                 lastButtonAtMonotonicMs = 0L,
                 anyButtonHeld = false,

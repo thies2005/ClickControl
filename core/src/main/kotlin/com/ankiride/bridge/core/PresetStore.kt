@@ -4,14 +4,14 @@ import java.util.Base64
 import java.util.UUID
 
 enum class PresetTemplate(val label: String, val description: String) {
-    PRESENTATION("Presentations", "Next/previous slide, start slideshow, and blank screen"),
-    DOCUMENT_SCROLL("Document Scrolling", "Smooth hold-to-scroll up/down and page navigation"),
-    ANKI_LOCAL("Anki", "Flip, grade (Again/Hard/Good/Easy), and Undo in Anki"),
-    ANKI_WEB("AnkiWeb (Browser)", "Flip and grade cards directly on ankiweb.net"),
-    MYWHOOSH_SHIFTING("MyWhoosh Shifting", "Virtual gears, steering & camera via OpenBikeControl"),
-    RIDE_WEB_SLIDES("Ride + Web, Docs & Slides", "Scroll docs/websites, flip Slides, and shift MyWhoosh gears"),
-    RIDE_AND_ANKI("Ride + Anki", "Anki on the right controller, MyWhoosh shifting/steering on the left"),
-    BLANK("Blank", "Empty preset with no button actions");
+    PRESENTATION("Presentations", "Next and previous slide, start slideshow, and blank screen"),
+    DOCUMENT_SCROLL("Scrolling & Reading", "Smooth hold-to-scroll up and down for web pages and documents"),
+    ANKI_LOCAL("Anki", "Flip, grade (Again, Hard, Good, Easy), and undo cards"),
+    ANKI_WEB("AnkiWeb", "Study flashcards directly in your web browser"),
+    MYWHOOSH_SHIFTING("MyWhoosh Shifting", "Virtual gears, camera angles, and HUD for MyWhoosh"),
+    RIDE_WEB_SLIDES("Ride + Reading & Slides", "Shift gears in MyWhoosh while scrolling docs or advancing slides"),
+    RIDE_AND_ANKI("Ride + Anki", "Anki flashcards on one hand, MyWhoosh shifting on the other"),
+    BLANK("Custom (Blank)", "Start with an empty button layout");
 
     fun displayName(capabilities: PlatformCapabilities): String = when (this) {
         ANKI_LOCAL -> if (capabilities.platform == PlatformKind.DESKTOP) "Anki Desktop" else "AnkiDroid"
@@ -173,6 +173,7 @@ object PresetStore {
             repeatEnabled = repeatEnabled,
             hasDoubleTap = doubleAction != MappedTargetAction.NONE,
             holdAction = singleAction.takeIf { it.isHoldable },
+            longPressHoldAction = longAction.takeIf { it.isHoldable },
             singleAction = singleAction,
             longPressAction = longAction,
             doubleTapAction = doubleAction,
@@ -198,10 +199,10 @@ object PresetStore {
             ClickButton.SHIFT_UP_RIGHT -> if (press == PressType.LONG_PRESS) MappedTargetAction.ANKI_UNDO else MappedTargetAction.ANKI_FLIP_ONLY
             ClickButton.SHIFT_UP_LEFT -> MappedTargetAction.MW_SHIFT_UP
             ClickButton.SHIFT_DOWN_LEFT -> if (press == PressType.LONG_PRESS) MappedTargetAction.MW_SHIFT_UP else MappedTargetAction.MW_SHIFT_DOWN
-            ClickButton.LEFT -> MappedTargetAction.MW_STEER_LEFT
-            ClickButton.RIGHT -> MappedTargetAction.MW_STEER_RIGHT
-            ClickButton.UP -> MappedTargetAction.MW_CAMERA
-            ClickButton.DOWN -> MappedTargetAction.MW_EMOTE
+            ClickButton.UP -> MappedTargetAction.MW_SHIFT_UP
+            ClickButton.DOWN -> MappedTargetAction.MW_SHIFT_DOWN
+            ClickButton.LEFT -> MappedTargetAction.MW_CAMERA
+            ClickButton.RIGHT -> MappedTargetAction.MW_HUD
             else -> MappedTargetAction.NONE
         }
     }.bindings
@@ -337,8 +338,8 @@ object PresetStore {
                 setAction(ClickButton.SHIFT_DOWN_RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
                 setAction(ClickButton.Z, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
                 setAction(ClickButton.DOWN, PressType.SINGLE_CLICK, MappedTargetAction.MW_SHIFT_DOWN)
-                setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_STEER_LEFT)
-                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_STEER_RIGHT)
+                setAction(ClickButton.LEFT, PressType.SINGLE_CLICK, MappedTargetAction.MW_CAMERA)
+                setAction(ClickButton.RIGHT, PressType.SINGLE_CLICK, MappedTargetAction.MW_HUD)
                 setAction(ClickButton.Y, PressType.SINGLE_CLICK, MappedTargetAction.MW_CAMERA)
                 setAction(ClickButton.Y, PressType.LONG_PRESS, MappedTargetAction.MW_HUD)
                 setAction(ClickButton.B, PressType.SINGLE_CLICK, MappedTargetAction.MW_EMOTE)
@@ -386,12 +387,12 @@ object PresetStore {
     fun defaultStarterPresets(capabilities: PlatformCapabilities): Pair<List<MappingPreset>, String> {
         val list = listOf(
             createFromTemplate(PresetTemplate.ANKI_LOCAL, capabilities),
-            createFromTemplate(PresetTemplate.ANKI_WEB, capabilities),
-            createFromTemplate(PresetTemplate.PRESENTATION, capabilities),
+            createFromTemplate(PresetTemplate.RIDE_AND_ANKI, capabilities),
             createFromTemplate(PresetTemplate.DOCUMENT_SCROLL, capabilities),
-            createFromTemplate(PresetTemplate.MYWHOOSH_SHIFTING, capabilities),
             createFromTemplate(PresetTemplate.RIDE_WEB_SLIDES, capabilities),
-            createFromTemplate(PresetTemplate.RIDE_AND_ANKI, capabilities)
+            createFromTemplate(PresetTemplate.MYWHOOSH_SHIFTING, capabilities),
+            createFromTemplate(PresetTemplate.PRESENTATION, capabilities),
+            createFromTemplate(PresetTemplate.ANKI_WEB, capabilities)
         )
         return list to list.first().id
     }

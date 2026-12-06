@@ -539,6 +539,53 @@ private fun HomeTab(
         }
     }
 
+    // First selection: 1 Controller vs. 2 Controllers based on connected count
+    val connectedCount = when (bleState) {
+        BleConnectionState.CONNECTED_BOTH_PODS -> 2
+        BleConnectionState.CONNECTED_RIGHT_ONLY, BleConnectionState.CONNECTED_LEFT_ONLY -> 1
+        else -> 0
+    }
+    val controllerSetupHint = when (connectedCount) {
+        2 -> "2 controllers connected — using both hands"
+        1 -> "1 controller connected — switch anytime"
+        else -> "Choose how many controllers you want to connect"
+    }
+    ExpressiveSection(
+        title = "Controllers",
+        description = controllerSetupHint
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val isTwo = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !isTwo,
+                    onClick = {
+                        if (isTwo) onConfigChange(config.copy(podAssignment = PodAssignment.SINGLE_CONTROLLER))
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    label = { Text("1 Controller") }
+                )
+                SegmentedButton(
+                    selected = isTwo,
+                    onClick = {
+                        if (!isTwo) onConfigChange(config.copy(podAssignment = PodAssignment.BOTH_CONTROLLERS))
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    label = { Text("2 Controllers") }
+                )
+            }
+            Text(
+                text = if (isTwo) {
+                    "Connects both left and right controllers — e.g. Anki on one hand and MyWhoosh shifting on the other."
+                } else {
+                    "Connects a single controller for Anki, scrolling, or shifting — leaves any second controller free."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     // Active Preset quick switcher
     ExpressiveSection(
         title = "Active Preset",
@@ -586,10 +633,9 @@ private fun HomeTab(
 
     // Interactive controller preview right on Home
     if (activePreset != null) {
-        val showLeftOnHome = when (bleState) {
-            BleConnectionState.CONNECTED_RIGHT_ONLY -> false
-            else -> true
-        }
+        val showLeftOnHome = config.podAssignment == PodAssignment.BOTH_CONTROLLERS ||
+            bleState == BleConnectionState.CONNECTED_BOTH_PODS ||
+            bleState == BleConnectionState.CONNECTED_LEFT_ONLY
         VisualControllerPod(
             preset = activePreset,
             showLeftArrowPod = showLeftOnHome,
@@ -803,7 +849,7 @@ private fun SettingsTab(
             HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ExpressiveSwitchRow(
                 title = "Dynamic color (Material You)",
-                subtitle = "Match your Pixel wallpaper palette",
+                subtitle = "Match your wallpaper colors",
                 checked = config.dynamicColorEnabled,
                 onCheckedChange = { onConfigChange(config.copy(dynamicColorEnabled = it)) }
             )
@@ -813,12 +859,12 @@ private fun SettingsTab(
     // Controller Connection
     ExpressiveSection(
         title = "Controller Connection",
-        description = "Choose which Zwift Click controllers this device connects to."
+        description = "Choose how many Zwift Click controllers this device connects to."
     ) {
         val choices = listOf(
-            PodAssignment.SINGLE_CONTROLLER to ("Single controller" to "Connects one controller (arrows or buttons) and leaves any second controller free."),
-            PodAssignment.RIGHT_CONTROLLER_ONLY to ("Right controller only" to "Connects only the right pod (Y/Z/A/B) and ignores the left arrow pod."),
-            PodAssignment.BOTH_CONTROLLERS to ("Both controllers" to "Connects both left and right pods to this device.")
+            PodAssignment.SINGLE_CONTROLLER to ("1 Controller (Auto)" to "Connects a single controller and leaves any second controller free."),
+            PodAssignment.RIGHT_CONTROLLER_ONLY to ("Right controller only" to "Connects only the right-hand controller (Y/Z/A/B) and ignores the left arrow controller."),
+            PodAssignment.BOTH_CONTROLLERS to ("2 Controllers" to "Connects both left and right controllers to this device.")
         )
         choices.forEachIndexed { idx, (assignment, labels) ->
             val selected = config.podAssignment == assignment
@@ -834,8 +880,8 @@ private fun SettingsTab(
         }
         HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         ExpressiveSwitchRow(
-            title = "Prevent Right Click v2 idle sleep (45 s · Experimental)",
-            subtitle = "Pending hardware check. Sends a volatile 0x18 reboot to Right Click v2 (0x0A) after 45 s idle to avoid 60 s deep sleep; briefly reconnects.",
+            title = "Keep right controller awake (45 s)",
+            subtitle = "Prevents the right Zwift Click from going to sleep after a minute of inactivity by briefly refreshing its connection.",
             checked = config.rightPodIdleRebootSec > 0,
             onCheckedChange = { enabled ->
                 onConfigChange(
@@ -843,7 +889,7 @@ private fun SettingsTab(
                         rightPodIdleRebootSec = if (enabled) {
                             PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
                         } else {
-                            PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC
+                            0
                         }
                     )
                 )
@@ -927,7 +973,7 @@ private fun SettingsTab(
                 subtitle = if (loc == MyWhooshLocation.ON_THIS_DEVICE) {
                     "Enables on-device touch shift fallback & target calibration"
                 } else {
-                    "Uses OpenBikeControl over Wi-Fi (_openbikecontrol._tcp)"
+                    "Connects to MyWhoosh on another device over Wi-Fi"
                 },
                 selected = selected,
                 onClick = { onConfigChange(config.copy(myWhooshLocation = loc)) }

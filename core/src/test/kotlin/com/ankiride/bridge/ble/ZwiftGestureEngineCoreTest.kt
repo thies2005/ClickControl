@@ -197,6 +197,43 @@ class ZwiftGestureEngineCoreTest {
     }
 
     @Test
+    fun holdableActionBoundToLongPressStartsContinuousHoldAtLongPressMs() {
+        val events = mutableListOf<ButtonGestureEvent>()
+        val startedHolds = mutableListOf<Pair<ClickButton, com.ankiride.bridge.core.MappedTargetAction>>()
+        val releasedHolds = mutableListOf<ClickButton>()
+        val engine = ZwiftGestureEngine(
+            profileProvider = {
+                ButtonPressProfile(
+                    singleAction = com.ankiride.bridge.core.MappedTargetAction.MW_SHIFT_DOWN,
+                    longPressAction = com.ankiride.bridge.core.MappedTargetAction.MW_STEER_LEFT,
+                    longPressHoldAction = com.ankiride.bridge.core.MappedTargetAction.MW_STEER_LEFT,
+                    timing = com.ankiride.bridge.core.GestureTimingConfig(longPressMs = 450L)
+                )
+            },
+            onHoldStarted = { btn, action -> startedHolds.add(btn to action) },
+            onHoldReleased = { btn -> releasedHolds.add(btn) }
+        ) { events.add(it) }
+
+        // Short tap -> emits SINGLE_CLICK (shift down)
+        engine.processButtonStates(mapOf(ClickButton.Z to true), nowMs = 1000L)
+        engine.processButtonStates(mapOf(ClickButton.Z to false), nowMs = 1150L)
+        assertEquals(1, events.size)
+        assertEquals(PressType.SINGLE_CLICK, events[0].type)
+        assertTrue(startedHolds.isEmpty())
+
+        // Long press (>= 450ms) -> starts continuous steer hold instead of pulse
+        engine.processButtonStates(mapOf(ClickButton.Z to true), nowMs = 2000L)
+        engine.processButtonStates(mapOf(ClickButton.Z to true), nowMs = 2450L)
+        assertEquals(1, events.size)
+        assertEquals(listOf(ClickButton.Z to com.ankiride.bridge.core.MappedTargetAction.MW_STEER_LEFT), startedHolds)
+
+        // Release -> calls onHoldReleased cleanly
+        engine.processButtonStates(mapOf(ClickButton.Z to false), nowMs = 3000L)
+        assertEquals(listOf(ClickButton.Z), releasedHolds)
+        assertEquals(1, events.size)
+    }
+
+    @Test
     fun resetWithSuppressHeldIgnoresAlreadyHeldButtonsUntilReleased() {
         val events = mutableListOf<ButtonGestureEvent>()
         val releasedHolds = mutableListOf<ClickButton>()

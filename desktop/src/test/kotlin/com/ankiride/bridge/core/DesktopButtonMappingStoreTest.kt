@@ -66,7 +66,7 @@ class DesktopButtonMappingStoreTest {
         assertFalse(config.hapticFeedbackEnabled)
         assertFalse(config.audioFeedbackEnabled)
         assertTrue(config.autoStartOnControllerWake)
-        assertEquals(0, config.rightPodIdleRebootSec)
+        assertEquals(45, config.rightPodIdleRebootSec)
     }
 
     @Test
@@ -112,9 +112,9 @@ class DesktopButtonMappingStoreTest {
         assertTrue(config.presets.size >= 6)
         assertTrue(config.presets.none { it.ankiTarget == AnkiTarget.ANKIDROID })
         assertTrue(config.presets.any { it.name == "Presentations" })
-        assertTrue(config.presets.any { it.name == "Document Scrolling" })
+        assertTrue(config.presets.any { it.name == "Scrolling & Reading" })
         assertTrue(config.presets.any { it.name == "MyWhoosh Shifting" })
-        assertTrue(config.presets.any { it.name == "Ride + Web, Docs & Slides" })
+        assertTrue(config.presets.any { it.name == "Ride + Reading & Slides" })
         assertTrue(config.presets.any { it.ankiTarget == AnkiTarget.ANKIWEB })
     }
 }

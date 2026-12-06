@@ -71,10 +71,10 @@ class ActionRouterTest {
                 MyWhooshAction.SHIFT_UP,
                 MyWhooshAction.SHIFT_DOWN,
                 MyWhooshAction.SHIFT_UP,
-                MyWhooshAction.STEER_LEFT,
-                MyWhooshAction.STEER_RIGHT,
                 MyWhooshAction.TOGGLE_CAMERA,
-                MyWhooshAction.EMOTE
+                MyWhooshAction.HUD_TOGGLE,
+                MyWhooshAction.SHIFT_UP,
+                MyWhooshAction.SHIFT_DOWN
             ),
             myWhooshDispatcher.dispatchedActions
         )
@@ -160,8 +160,8 @@ class ActionRouterTest {
                 MyWhooshAction.SHIFT_DOWN,
                 MyWhooshAction.SHIFT_UP,
                 MyWhooshAction.SHIFT_DOWN,
-                MyWhooshAction.STEER_LEFT,
-                MyWhooshAction.STEER_RIGHT,
+                MyWhooshAction.TOGGLE_CAMERA,
+                MyWhooshAction.HUD_TOGGLE,
                 MyWhooshAction.TOGGLE_CAMERA,
                 MyWhooshAction.HUD_TOGGLE
             ),

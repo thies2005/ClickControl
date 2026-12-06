@@ -17,6 +17,7 @@ data class ButtonPressProfile(
     val repeatEnabled: Boolean = false,
     val hasDoubleTap: Boolean = false,
     val holdAction: MappedTargetAction? = null,
+    val longPressHoldAction: MappedTargetAction? = null,
     val singleAction: MappedTargetAction? = null,
     val longPressAction: MappedTargetAction? = null,
     val doubleTapAction: MappedTargetAction? = null,
@@ -180,6 +181,10 @@ class ZwiftGestureEngine @JvmOverloads constructor(
                         tracker.longPressTriggered = true
                         onHoldStarted?.invoke(button, profile.holdAction)
                     }
+                } else if (profile.longPressHoldAction != null && !tracker.holdActive && elapsed >= profile.timing.longPressMs) {
+                    tracker.holdActive = true
+                    tracker.longPressTriggered = true
+                    onHoldStarted?.invoke(button, profile.longPressHoldAction)
                 } else if (!tracker.longPressTriggered && elapsed >= profile.timing.longPressMs) {
                     tracker.longPressTriggered = true
                     if (canEmit(tracker, nowMs)) {

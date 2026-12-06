@@ -736,16 +736,17 @@ class ZwiftBleWorker:
     async def _resolve_fresh_device(self, device, mac: str):
         """
         Perform a fresh BleakScanner.find_device_by_filter before connecting on
-        Windows/Linux to avoid stale OS GATT handles.
+        Windows/Linux to avoid stale OS GATT handles (e.g. right after a 0x18 reboot
+        where BlueZ may still hold an expired dev_XX_XX object). Returns None if
+        the device has not advertised fresh yet so the caller retries scanning cleanly.
         """
         finder = getattr(BleakScanner, "find_device_by_filter", None)
         if finder is None:
             return device
         try:
-            fresh = await finder(lambda d, _adv: d.address.upper() == mac, timeout=4.0)
-            return fresh if fresh is not None else device
+            return await finder(lambda d, _adv: d.address.upper() == mac, timeout=4.0)
         except Exception:
-            return device
+            return None
 
     async def run(self):
         log("INFO", f"Starting Zwift BLE Worker (pod_mode={self.pod_mode}, pinned_right='{self.pinned_right}', pinned_left='{self.pinned_left}')")
@@ -866,7 +867,10 @@ class ZwiftBleWorker:
                     target_side = found_side or self.side_for(mac_upper, found_adv)
                     if target_side:
                         fresh_device = await self._resolve_fresh_device(found_device, mac_upper)
-                        await self.connect_device(fresh_device, mac_upper, target_side, pod_type=pod_type_from_adv(found_adv))
+                        if fresh_device is not None:
+                            await self.connect_device(fresh_device, mac_upper, target_side, pod_type=pod_type_from_adv(found_adv))
+                        else:
+                            log("INFO", f"Controller {mac_upper} did not answer fresh scan yet; retrying scan...")
 
                 await asyncio.sleep(0.5)
 

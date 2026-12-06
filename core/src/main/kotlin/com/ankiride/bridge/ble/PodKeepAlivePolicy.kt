@@ -52,8 +52,8 @@ object PodKeepAlivePolicy {
     // Right Click v2 (0x0A) volatile 0x18 idle-reboot policy.
     // Adapted from `idle_recovery_due` / `recover_before_sleep` in
     // benoitzelsmann/swift-click@e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
-    // Disabled by default (0) until HIL verification on real hardware.
-    const val RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 0
+    // Enabled by default at 45 s after Ubuntu HIL confirmed 64-66 s deep sleep when disabled.
+    const val RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 45
     const val RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC = 45
     const val RIGHT_POD_IDLE_REBOOT_SETTLE_MS = 300L
     val VOLATILE_IDLE_REBOOT_COMMAND = byteArrayOf(0x18)
