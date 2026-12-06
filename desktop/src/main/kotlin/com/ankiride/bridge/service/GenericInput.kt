@@ -168,11 +168,90 @@ internal class OrderedInputQueue(
     }
 }
 
+internal data class ForegroundWindowInfo(
+    val title: String? = null,
+    val processName: String? = null
+)
+
+/**
+ * Best-effort OS foreground window probe with a strict 500 ms subprocess timeout so slow OS
+ * queries can never stall controller button dispatch.
+ *
+ * Concept adapted from `Window` / `NativeWindows` in benoitzelsmann/swift-click at
+ * e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
+ */
+internal object DesktopForegroundWindowProbe {
+    const val PROBE_TIMEOUT_MS = 500L
+
+    private fun runBounded(command: List<String>, timeoutMs: Long = PROBE_TIMEOUT_MS): String? {
+        var process: Process? = null
+        return try {
+            process = ProcessBuilder(command).redirectErrorStream(true).start()
+            val finished = process.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                return null
+            }
+            if (process.exitValue() != 0) return null
+            process.inputStream.bufferedReader().use { it.readText() }.trim().takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            process?.destroyForcibly()
+            null
+        }
+    }
+
+    fun query(osName: String = System.getProperty("os.name", "")): ForegroundWindowInfo? {
+        val os = osName.lowercase()
+        return when {
+            os.contains("mac") -> {
+                val raw = runBounded(
+                    listOf(
+                        "osascript", "-e",
+                        "tell application \"System Events\" to get {name, title of front window} of first application process whose frontmost is true"
+                    )
+                ) ?: return null
+                val parts = raw.split(",", limit = 2).map { it.trim() }
+                ForegroundWindowInfo(
+                    title = parts.getOrNull(1)?.takeIf { it.isNotEmpty() },
+                    processName = parts.getOrNull(0)?.takeIf { it.isNotEmpty() }
+                )
+            }
+            os.contains("win") -> {
+                val script = "\$sig='[DllImport(\"user32.dll\")]public static extern IntPtr GetForegroundWindow();" +
+                    "[DllImport(\"user32.dll\")]public static extern int GetWindowText(IntPtr h,System.Text.StringBuilder s,int n);" +
+                    "[DllImport(\"user32.dll\")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);';" +
+                    "\$u=Add-Type -MemberDefinition \$sig -Name U -Namespace W -PassThru;" +
+                    "\$h=\$u::GetForegroundWindow();\$sb=New-Object System.Text.StringBuilder 256;" +
+                    "[void]\$u::GetWindowText(\$h,\$sb,256);\$p=0;[void]\$u::GetWindowThreadProcessId(\$h,[ref]\$p);" +
+                    "\$proc=(Get-Process -Id \$p -ErrorAction SilentlyContinue).ProcessName;" +
+                    "Write-Output \"\$proc|\$(\$sb.ToString())\""
+                val raw = runBounded(listOf("powershell", "-NoProfile", "-NonInteractive", "-Command", script)) ?: return null
+                val parts = raw.split("|", limit = 2).map { it.trim() }
+                ForegroundWindowInfo(
+                    title = parts.getOrNull(1)?.takeIf { it.isNotEmpty() },
+                    processName = parts.getOrNull(0)?.takeIf { it.isNotEmpty() }
+                )
+            }
+            else -> {
+                // Linux X11 best-effort via xdotool (Wayland is handled by caller before probing).
+                val title = runBounded(listOf("xdotool", "getactivewindow", "getwindowname"))
+                val pid = runBounded(listOf("xdotool", "getactivewindow", "getwindowpid"))?.toIntOrNull()
+                val proc = pid?.let {
+                    runCatching { java.io.File("/proc/$it/comm").readText().trim() }.getOrNull()?.takeIf { s -> s.isNotEmpty() }
+                }
+                if (title == null && proc == null) null else ForegroundWindowInfo(title = title, processName = proc)
+            }
+        }
+    }
+}
+
 object DesktopGenericInputDispatcher : GenericInputDispatcher {
     val routingLock = Any()
     private val capabilities = PlatformCapabilities.desktop()
     private val wayland = WaylandInputBackend()
-    private val isWayland get() = System.getenv("XDG_SESSION_TYPE")?.equals("wayland", true) == true
+    internal var isWaylandSupplier: () -> Boolean = { System.getenv("XDG_SESSION_TYPE")?.equals("wayland", true) == true }
+    internal var foregroundWindowProbe: () -> ForegroundWindowInfo? = { DesktopForegroundWindowProbe.query() }
+    private val isWayland get() = isWaylandSupplier()
     val inputStatus: String
         get() = if (isWayland) wayland.status else "Desktop input ready (graphical session)"
 
@@ -180,27 +259,58 @@ object DesktopGenericInputDispatcher : GenericInputDispatcher {
         Runtime.getRuntime().addShutdownHook(Thread { wayland.close() })
     }
 
-    internal fun executeNow(action: MappedTargetAction, config: InputConfig, valid: () -> Boolean = { true }) {
+    /**
+     * Checks whether a screen-coordinate action is allowed under [InputConfig.targetWindow].
+     * Returns true when targetWindow is null/blank (legacy unrestricted) or matches the active
+     * foreground window; returns false and logs a clear non-fatal warning when skipped.
+     */
+    internal fun checkForegroundGuard(action: MappedTargetAction, config: InputConfig): Boolean {
+        val target = config.targetWindow?.trim()
+        if (target.isNullOrEmpty()) return true
+        if (action != MappedTargetAction.SCREEN_CLICK && action != MappedTargetAction.SCREEN_SCROLL) return true
+        if (isWayland) {
+            DiagnosticLogger.warn(
+                LogCategory.ROUTER,
+                "Skipped blind click: foreground window does not match '$target' (foreground window queries are unavailable on Wayland)"
+            )
+            return false
+        }
+        val info = foregroundWindowProbe()
+        val matched = ForegroundTargetGuard.matchesWindowTarget(target, info?.title, info?.processName)
+        if (!matched) {
+            val active = listOfNotNull(info?.title, info?.processName).joinToString(" / ").ifEmpty { "unknown" }
+            DiagnosticLogger.warn(
+                LogCategory.ROUTER,
+                "Skipped blind click: foreground window does not match '$target' (active='$active')"
+            )
+        }
+        return matched
+    }
+
+    internal fun executeNow(action: MappedTargetAction, config: InputConfig, valid: () -> Boolean = { true }): Boolean {
         require(capabilities.isValidInputConfig(action, config))
+        if (!checkForegroundGuard(action, config)) return false
         if (isWayland) {
             val needsBounds = !config.clickAtPointer && (action == MappedTargetAction.SCREEN_CLICK || (action == MappedTargetAction.SCREEN_SCROLL && config.width > 0f && config.height > 0f))
             val bounds = if (needsBounds) waylandBounds() else java.awt.Rectangle(1, 1)
             wayland.initialize()
-            if (!valid()) return
+            if (!valid()) return false
             performInput(GuardedInputDriver(wayland, valid), action, config, bounds)
         } else {
             check(!GraphicsEnvironment.isHeadless()) { "No graphical display" }
             val bounds = GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration.bounds
             val driver = RobotInputDriver()
-            if (!valid()) return
+            if (!valid()) return false
             performInput(GuardedInputDriver(driver, valid), action, config, bounds)
         }
+        return true
     }
 
     private val queue = OrderedInputQueue(CoroutineScope(SupervisorJob() + Dispatchers.IO)) { action, config, valid ->
         try {
-            executeNow(action, config, valid)
-            DiagnosticLogger.info(LogCategory.ROUTER, "Desktop input sent; delivery depends on the focused window")
+            if (executeNow(action, config, valid)) {
+                DiagnosticLogger.info(LogCategory.ROUTER, "Desktop input sent; delivery depends on the focused window")
+            }
         } catch (_: CancellationException) {
             // Stop or release invalidated this action before it could emit more input.
         } catch (e: Exception) {

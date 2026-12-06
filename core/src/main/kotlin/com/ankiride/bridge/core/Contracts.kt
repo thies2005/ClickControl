@@ -227,7 +227,9 @@ data class InputConfig(
     val clickAtPointer: Boolean = false,
     val scrollDirection: ScrollDirection = ScrollDirection.DOWN,
     val scrollAmount: Int = 3,
-    val repeatWhileHeld: Boolean = false
+    val repeatWhileHeld: Boolean = false,
+    val targetWindow: String? = null,
+    val targetPackage: String? = null
 ) {
     private fun hasValidArea(): Boolean =
         listOf(left, top, width, height).all { it.isFinite() } &&

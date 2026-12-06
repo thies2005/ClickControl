@@ -653,6 +653,13 @@ fun PresetEditor(
                                             Text("Fixed screen area (% of primary display). Wayland fixed-area clicks require GNOME + flat acceleration + GTK4.", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
                                             AreaPercentFields(current.id, current, key, action, editorRevision, payload, ::update)
                                         }
+                                        OutlinedTextField(
+                                            value = payload.targetWindow.orEmpty(),
+                                            onValueChange = { update(payload.copy(targetWindow = it.ifBlank { null })) },
+                                            label = { Text("Target window / process (optional)") },
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
                                     }
                                     MappedTargetAction.KEYBOARD_INPUT -> {
                                         Text("Sends a key shortcut to the focused window.", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)

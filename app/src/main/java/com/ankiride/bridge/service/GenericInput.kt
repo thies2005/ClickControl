@@ -80,6 +80,23 @@ object AndroidGenericInputDispatcher : GenericInputDispatcher {
 
     fun cancelPending() = cancelAllPending()
 
+    /**
+     * Checks whether an accessibility touch action is allowed under [InputConfig.targetPackage].
+     * Returns true when targetPackage is null/blank (legacy unrestricted) or matches [activePackage].
+     */
+    internal fun shouldAllowTouchAction(config: InputConfig, activePackage: String?): Boolean {
+        val target = config.targetPackage?.trim()
+        if (target.isNullOrEmpty()) return true
+        val matched = ForegroundTargetGuard.matchesPackageTarget(target, activePackage)
+        if (!matched) {
+            DiagnosticLogger.warn(
+                LogCategory.ROUTER,
+                "Skipped blind tap: foreground app '${activePackage ?: "unknown"}' does not match '$target'"
+            )
+        }
+        return matched
+    }
+
     private suspend fun dispatchGestureStroke(service: AccessibilityService, path: Path, durationMs: Long): Boolean {
         val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durationMs)).build()
         return withTimeoutOrNull(3000) {
@@ -103,6 +120,12 @@ object AndroidGenericInputDispatcher : GenericInputDispatcher {
                 if (service == null) {
                     DiagnosticLogger.warn(LogCategory.ROUTER, "Touch action requires the Android accessibility service")
                     continue
+                }
+                if (!item.config.targetPackage.isNullOrBlank()) {
+                    val activePackage = runCatching { service.rootInActiveWindow?.packageName?.toString() }.getOrNull()
+                    if (!shouldAllowTouchAction(item.config, activePackage)) {
+                        continue
+                    }
                 }
                 inFlight.set(true)
                 try {

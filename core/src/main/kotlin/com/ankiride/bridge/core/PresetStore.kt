@@ -51,7 +51,8 @@ object PresetStore {
                             listOf(
                                 c.left, c.top, c.width, c.height,
                                 c.key?.name ?: "", c.ctrl, c.alt, c.shift, c.meta,
-                                c.clickAtPointer, c.scrollDirection.name, c.scrollAmount, c.repeatWhileHeld
+                                c.clickAtPointer, c.scrollDirection.name, c.scrollAmount, c.repeatWhileHeld,
+                                encode(c.targetWindow.orEmpty()), encode(c.targetPackage.orEmpty())
                             ).joinToString(";")
                         )
                     )
@@ -108,7 +109,9 @@ object PresetStore {
                             clickAtPointer = c.getOrNull(9)?.toBooleanStrict() ?: false,
                             scrollDirection = c.getOrNull(10)?.takeIf { it.isNotEmpty() }?.let(ScrollDirection::valueOf) ?: ScrollDirection.DOWN,
                             scrollAmount = c.getOrNull(11)?.toIntOrNull() ?: 3,
-                            repeatWhileHeld = c.getOrNull(12)?.toBooleanStrict() ?: false
+                            repeatWhileHeld = c.getOrNull(12)?.toBooleanStrict() ?: false,
+                            targetWindow = c.getOrNull(13)?.takeIf { it.isNotEmpty() }?.let(::decode)?.takeIf { it.isNotBlank() },
+                            targetPackage = c.getOrNull(14)?.takeIf { it.isNotEmpty() }?.let(::decode)?.takeIf { it.isNotBlank() }
                         )
                         configs[key] = payload
                     } catch (_: Exception) { /* A bad payload disables only this binding. */ }

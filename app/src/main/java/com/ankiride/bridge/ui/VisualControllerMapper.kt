@@ -696,6 +696,17 @@ fun ButtonActionInspector(
                         }
                     }
 
+                    if (currentAction == MappedTargetAction.SCREEN_CLICK) {
+                        OutlinedTextField(
+                            value = payload.targetPackage.orEmpty(),
+                            onValueChange = { updateInputConfig(payload.copy(targetPackage = it.ifBlank { null })) },
+                            label = { Text("Target app package (optional)") },
+                            placeholder = { Text("e.g. com.ichi2.anki") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     if (activePress == PressType.SINGLE_CLICK) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
