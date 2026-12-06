@@ -80,6 +80,14 @@ class OpenBikeControlClient(
     suspend fun sendAction(ip: String, port: Int, action: MyWhooshAction): Boolean =
         server.sendAction(ip, port, action)
 
+    suspend fun holdAction(
+        ip: String,
+        port: Int,
+        action: MyWhooshAction,
+        releaseSignal: kotlinx.coroutines.CompletableDeferred<Unit>,
+        maxDurationMs: Long = OpenBikeProtocol.MAX_HOLD_DURATION_MS
+    ): Boolean = server.holdAction(ip, port, action, releaseSignal, maxDurationMs)
+
     fun close() {
         stopServer()
     }

@@ -37,6 +37,9 @@ class DesktopZwiftBleController(
     private val _gestureEvents = MutableSharedFlow<ButtonGestureEvent>(extraBufferCapacity = 64)
     override val gestureEvents: SharedFlow<ButtonGestureEvent> = _gestureEvents
 
+    private val _holdEvents = MutableSharedFlow<ButtonHoldEvent>(extraBufferCapacity = 64)
+    val holdEvents: SharedFlow<ButtonHoldEvent> = _holdEvents.asSharedFlow()
+
     private val _connectedRightMac = MutableStateFlow<String?>(null)
     val connectedRightMac: StateFlow<String?> = _connectedRightMac.asStateFlow()
 
@@ -66,7 +69,16 @@ class DesktopZwiftBleController(
 
     private val gestureEngine = ZwiftGestureEngine(
         isRepeatEnabled = { button -> PresetStore.isRepeatEnabled(currentConfig, button) },
-        onRepeatReleased = { button -> com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton) }
+        onRepeatReleased = { button -> com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton) },
+        profileProvider = { button -> PresetStore.buttonPressProfile(currentConfig, button) },
+        onHoldStarted = { button, action ->
+            val event = ButtonHoldEvent(button, action, isStart = true)
+            if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
+        },
+        onHoldReleased = { button ->
+            val event = ButtonHoldEvent(button, MappedTargetAction.NONE, isStart = false)
+            if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
+        }
     ) { event ->
         DiagnosticLogger.info(
             LogCategory.BLE,
@@ -92,7 +104,7 @@ class DesktopZwiftBleController(
         )
         currentConfig = config
         if (presetChanged) {
-            gestureEngine.reset()
+            // In-flight button presses finish using their press-start snapshot; only cancel queued repeats.
             com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(null)
         }
         if (needsRestart) {
@@ -122,8 +134,8 @@ class DesktopZwiftBleController(
                 val snapshot = synchronized(currentButtonMapLock) {
                     EnumMap(currentButtonMap)
                 }
-                if (snapshot.values.any { it }) {
-                    gestureEngine.processButtonStates(snapshot, System.currentTimeMillis())
+                if (snapshot.values.any { it } || gestureEngine.hasPendingWork()) {
+                    gestureEngine.processButtonStates(snapshot)
                 }
             }
         }
@@ -399,7 +411,7 @@ class DesktopZwiftBleController(
         }
     }
 
-    fun handleRawNotification(mac: String, payload: ByteArray, nowMs: Long = System.currentTimeMillis()) {
+    fun handleRawNotification(mac: String, payload: ByteArray, nowMs: Long = ZwiftGestureEngine.defaultMonotonicClockMs()) {
         if (payload.isEmpty()) return
         val msgId = payload[0]
         // Suppress the periodic idle keep-alive heartbeat (0x15).
@@ -446,7 +458,7 @@ class DesktopZwiftBleController(
         _batteryEvents.tryEmit(PodBatteryEvent(mac, percent, fromNotification))
     }
 
-    private fun updateCurrentButtonsAndProcess(nowMs: Long = System.currentTimeMillis()) {
+    private fun updateCurrentButtonsAndProcess(nowMs: Long = ZwiftGestureEngine.defaultMonotonicClockMs()) {
         val combinedMask = podActiveMasks.values.fold(0) { acc, m -> acc or m }
         val combinedMap = EnumMap<ClickButton, Boolean>(ClickButton::class.java)
         ClickButton.entries.forEach { button ->

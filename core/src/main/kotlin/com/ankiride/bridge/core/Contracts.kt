@@ -84,14 +84,40 @@ enum class ClickButton(
 
 enum class PressType(val displayName: String) {
     SINGLE_CLICK("Single Press"),
-    LONG_PRESS("Long Press (450ms)")
+    LONG_PRESS("Long Press (450ms)"),
+    DOUBLE_TAP("Double Tap")
+}
+
+data class GestureTimingConfig(
+    val longPressMs: Long = 450L,
+    val doubleTapMs: Long = 300L,
+    val holdMs: Long = 650L,
+    val repeatIntervalMs: Long = 120L
+) {
+    fun sanitized(): GestureTimingConfig = GestureTimingConfig(
+        longPressMs = longPressMs.coerceIn(150L, 3_000L),
+        doubleTapMs = doubleTapMs.coerceIn(100L, 1_500L),
+        holdMs = holdMs.coerceIn(150L, 5_000L),
+        repeatIntervalMs = repeatIntervalMs.coerceIn(40L, 1_000L)
+    )
 }
 
 data class ButtonGestureEvent(
     val button: ClickButton,
     val type: PressType,
-    val timestampMs: Long = System.currentTimeMillis(),
-    val isRepeat: Boolean = false
+    val timestampMs: Long = System.nanoTime() / 1_000_000L,
+    val isRepeat: Boolean = false,
+    val resolvedAction: MappedTargetAction? = null,
+    val resolvedInputConfig: InputConfig? = null,
+    val resolvedPresetName: String? = null,
+    val resolvedAnkiTarget: AnkiTarget? = null
+)
+
+data class ButtonHoldEvent(
+    val button: ClickButton,
+    val action: MappedTargetAction,
+    val isStart: Boolean,
+    val timestampMs: Long = System.nanoTime() / 1_000_000L
 )
 
 enum class AppThemeMode(val displayName: String) {
@@ -126,7 +152,11 @@ enum class MyWhooshAction(val openBikeOpcode: Byte, val displayName: String) {
     SCREENSHOT(0x24, "MyWhoosh: Screenshot"),
     TOGGLE_CAMERA(0x40, "MyWhoosh: Camera Angle"),
     HUD_TOGGLE(0x44, "MyWhoosh: Toggle HUD"),
-    USE_POWERUP(0x50, "MyWhoosh: Use Power-Up")
+    USE_POWERUP(0x50, "MyWhoosh: Use Power-Up");
+
+    /** True for actions that support continuous press-and-hold rather than a short pulse. */
+    val isHoldable: Boolean
+        get() = this == STEER_LEFT || this == STEER_RIGHT
 }
 
 enum class MappedTargetAction(
@@ -158,6 +188,9 @@ enum class MappedTargetAction(
 
     val isGenericInput: Boolean
         get() = this == SCREEN_CLICK || this == KEYBOARD_INPUT || this == SCREEN_SCROLL
+
+    val isHoldable: Boolean
+        get() = myWhooshAction?.isHoldable == true
 
     fun displayLabel(platform: PlatformKind): String = when (platform) {
         PlatformKind.ANDROID -> when (this) {
@@ -342,7 +375,8 @@ data class MappingPreset(
     val name: String,
     val ankiTarget: AnkiTarget,
     val bindings: Map<PresetBindingKey, MappedTargetAction>,
-    val inputConfigs: Map<PresetBindingKey, InputConfig> = emptyMap()
+    val inputConfigs: Map<PresetBindingKey, InputConfig> = emptyMap(),
+    val gestureTiming: GestureTimingConfig = GestureTimingConfig()
 )
 
 data class AppConfiguration(
@@ -386,4 +420,11 @@ interface AnkiActionDispatcher {
 
 interface MyWhooshActionDispatcher {
     suspend fun dispatch(action: MyWhooshAction, config: AppConfiguration): Boolean
+
+    suspend fun hold(
+        action: MyWhooshAction,
+        config: AppConfiguration,
+        releaseSignal: kotlinx.coroutines.CompletableDeferred<Unit>,
+        maxDurationMs: Long = 30_000L
+    ): Boolean = dispatch(action, config)
 }

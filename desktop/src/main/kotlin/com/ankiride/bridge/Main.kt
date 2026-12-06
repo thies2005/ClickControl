@@ -352,6 +352,7 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
                 DesktopGenericInputDispatcher.cancelAllPending()
             }
             bleController.disconnect()
+            actionRouter.releaseAllHolds()
             openBikeClient.stopServer()
         }
 
@@ -376,6 +377,12 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
         LaunchedEffect(bleController) {
             bleController.gestureEvents.collect { event ->
                 actionRouter.routeGesture(event)
+            }
+        }
+
+        LaunchedEffect(bleController) {
+            bleController.holdEvents.collect { event ->
+                actionRouter.routeHold(event)
             }
         }
 

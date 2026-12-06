@@ -571,6 +571,7 @@ fun PresetEditor(
                 val singleKey = PresetBindingKey(selectedButton, PressType.SINGLE_CLICK)
                 val singleAction = draft.bindings[singleKey] ?: MappedTargetAction.NONE
                 val singleRepeats = singleAction.isGenericInput && draft.inputConfigs[singleKey]?.repeatWhileHeld == true
+                val singleHolds = singleAction.isHoldable
 
                 PressType.entries.forEach { press ->
                     val key = PresetBindingKey(selectedButton, press)
@@ -588,13 +589,13 @@ fun PresetEditor(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (press == PressType.SINGLE_CLICK) "Single Press" else "Long Press (450ms)",
+                                    text = press.displayName,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp
                                 )
-                                if (press == PressType.LONG_PRESS && singleRepeats) {
+                                if (press == PressType.LONG_PRESS && (singleRepeats || singleHolds)) {
                                     Text(
-                                        "Paused while Single Press repeats on hold",
+                                        if (singleHolds) "Paused while Single Press steers on hold" else "Paused while Single Press repeats on hold",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = UbuntuColors.Warning
                                     )

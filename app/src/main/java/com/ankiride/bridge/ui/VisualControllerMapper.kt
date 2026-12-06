@@ -545,7 +545,9 @@ fun ButtonActionInspector(
             }
         }
 
-        // Single Press / Long Press segmented switcher
+        val singleHolds = (preset.bindings[PresetBindingKey(button.canonicalButton, PressType.SINGLE_CLICK)] ?: MappedTargetAction.NONE).isHoldable
+
+        // Single Press / Long Press / Double Tap segmented switcher
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
             PressType.entries.forEachIndexed { idx, press ->
                 SegmentedButton(
@@ -553,19 +555,29 @@ fun ButtonActionInspector(
                     onClick = { activePress = press },
                     shape = SegmentedButtonDefaults.itemShape(index = idx, count = PressType.entries.size),
                     label = {
-                        Text(if (press == PressType.SINGLE_CLICK) "Single Press" else "Long Press")
+                        Text(
+                            when (press) {
+                                PressType.SINGLE_CLICK -> "Single"
+                                PressType.LONG_PRESS -> "Long"
+                                PressType.DOUBLE_TAP -> "Double"
+                            }
+                        )
                     }
                 )
             }
         }
 
-        if (activePress == PressType.LONG_PRESS && singleRepeats) {
+        if (activePress == PressType.LONG_PRESS && (singleRepeats || singleHolds)) {
             Surface(
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.tertiaryContainer
             ) {
                 Text(
-                    text = "Long Press is paused while Single Press has 'Repeat while held' enabled.",
+                    text = if (singleHolds) {
+                        "Long Press is paused while Single Press steers on hold."
+                    } else {
+                        "Long Press is paused while Single Press has 'Repeat while held' enabled."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer,
                     modifier = Modifier.padding(14.dp)

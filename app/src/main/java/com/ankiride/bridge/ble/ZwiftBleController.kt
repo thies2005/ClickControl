@@ -72,9 +72,21 @@ class ZwiftBleController(
     private val _gestureEvents = MutableSharedFlow<ButtonGestureEvent>(extraBufferCapacity = 64)
     override val gestureEvents: SharedFlow<ButtonGestureEvent> = _gestureEvents
 
+    private val _holdEvents = MutableSharedFlow<ButtonHoldEvent>(extraBufferCapacity = 64)
+    val holdEvents: SharedFlow<ButtonHoldEvent> = _holdEvents.asSharedFlow()
+
     private val gestureEngine = ZwiftGestureEngine(
         isRepeatEnabled = { button -> PresetStore.isRepeatEnabled(currentConfig, button) },
-        onRepeatReleased = { button -> com.ankiride.bridge.service.AndroidGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton) }
+        onRepeatReleased = { button -> com.ankiride.bridge.service.AndroidGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton) },
+        profileProvider = { button -> PresetStore.buttonPressProfile(currentConfig, button) },
+        onHoldStarted = { button, action ->
+            val event = ButtonHoldEvent(button, action, isStart = true)
+            if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
+        },
+        onHoldReleased = { button ->
+            val event = ButtonHoldEvent(button, MappedTargetAction.NONE, isStart = false)
+            if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
+        }
     ) { event ->
         DiagnosticLogger.info(
             LogCategory.BLE,
@@ -174,7 +186,7 @@ class ZwiftBleController(
             currentConfig.pinnedLeftPodMac != config.pinnedLeftPodMac
         currentConfig = config
         if (presetChanged) {
-            gestureEngine.reset()
+            // In-flight button presses finish using their press-start snapshot; only cancel queued repeats.
             com.ankiride.bridge.service.AndroidGenericInputDispatcher.cancelPendingRepeats(null)
         }
         if (ownershipChanged && isScanning) {
@@ -221,13 +233,13 @@ class ZwiftBleController(
         tickerJob = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 delay(25L)
-                if (podActiveMasks.values.any { it != 0 }) {
+                if (podActiveMasks.values.any { it != 0 } || gestureEngine.hasPendingWork()) {
                     val combinedMask = podActiveMasks.values.fold(0) { acc, m -> acc or m }
                     val combinedMap = EnumMap<ClickButton, Boolean>(ClickButton::class.java)
                     ClickButton.entries.forEach { button ->
                         combinedMap[button] = (combinedMask and button.bitmask) != 0
                     }
-                    gestureEngine.processButtonStates(combinedMap, System.currentTimeMillis())
+                    gestureEngine.processButtonStates(combinedMap)
                 }
             }
         }

@@ -58,6 +58,10 @@ object OpenBikeProtocol {
     const val STATE_PRESSED: Byte = 0x01
     const val STATE_RELEASED: Byte = 0x00
     const val PRESS_HOLD_MS = 90L
+    /** Safety ceiling for a continuous button hold (e.g. steering) so MyWhoosh never gets stuck. */
+    const val MAX_HOLD_DURATION_MS = 30_000L
+    /** Poll cadence while holding a button to detect disconnects, generation changes, or timeout. */
+    const val HOLD_POLL_INTERVAL_MS = 20L
 
     fun desktopServiceName(osName: String = System.getProperty("os.name", "")): String =
         if (osName.lowercase().contains("linux")) SERVICE_NAME_DESKTOP else SERVICE_NAME_DESKTOP_OTHER

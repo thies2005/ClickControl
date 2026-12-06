@@ -232,6 +232,9 @@ class BridgeForegroundService : Service() {
         collectJobs += serviceScope.launch {
             ble.gestureEvents.collect { event -> router.routeGesture(event) }
         }
+        collectJobs += serviceScope.launch {
+            ble.holdEvents.collect { event -> router.routeHold(event) }
+        }
 
         syncOpenBikeServer()
         ble.startScanAndConnect(currentConfig)
@@ -246,6 +249,7 @@ class BridgeForegroundService : Service() {
         collectJobs.clear()
 
         bleController?.disconnect()
+        actionRouter?.releaseAllHolds()
         openBikeServer?.stopServer()
 
         bleController = null

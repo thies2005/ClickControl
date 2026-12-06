@@ -43,7 +43,9 @@ data class OpenBikeServerOptions(
     val heartbeatIntervalMs: Long = OpenBikeProtocol.HEARTBEAT_INTERVAL_MS,
     val commandMaxAgeMs: Long = OpenBikeProtocol.COMMAND_MAX_AGE_MS,
     val writeTimeoutMs: Long = OpenBikeProtocol.WRITE_TIMEOUT_MS,
-    val pressHoldMs: Long = OpenBikeProtocol.PRESS_HOLD_MS
+    val pressHoldMs: Long = OpenBikeProtocol.PRESS_HOLD_MS,
+    val maxHoldDurationMs: Long = OpenBikeProtocol.MAX_HOLD_DURATION_MS,
+    val holdPollIntervalMs: Long = OpenBikeProtocol.HOLD_POLL_INTERVAL_MS
 )
 
 /** What the server knows about one connected client. */
@@ -285,6 +287,98 @@ class OpenBikeControlServer(
                 sendPulse(opcode, action, queuedGeneration, queuedAtMs)
             }
         }
+    }
+
+    /**
+     * Keeps a button pressed (`[0x01, opcode, 0x01]`) until [releaseSignal] completes, the client
+     * disconnects, MyWhoosh reconnects (`commandGeneration` changes), the coroutine is cancelled,
+     * or [maxDurationMs] elapses — and always sends `[0x01, opcode, 0x00]` in a [NonCancellable]
+     * `finally` block so MyWhoosh never gets stuck steering.
+     *
+     * Adapted from `Shifter.hold` in benoitzelsmann/swift-click at
+     * e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
+     */
+    suspend fun holdAction(
+        ip: String,
+        port: Int,
+        action: MyWhooshAction,
+        releaseSignal: CompletableDeferred<Unit>,
+        maxDurationMs: Long = options.maxHoldDurationMs
+    ): Boolean {
+        if (!LanAddressValidator.isLocalOrLanAddress(ip)) return false
+        val queuedAtMs = clockMs()
+        val queuedGeneration = synchronized(lock) { commandGeneration }
+        val opcode = action.openBikeOpcode.toInt() and 0xFF
+        return withContext(Dispatchers.IO) {
+            buttonLocks.getOrPut(opcode) { Mutex() }.withLock {
+                sendHold(opcode, action, queuedGeneration, queuedAtMs, releaseSignal, maxDurationMs)
+            }
+        }
+    }
+
+    private suspend fun sendHold(
+        opcode: Int,
+        action: MyWhooshAction,
+        queuedGeneration: Long,
+        queuedAtMs: Long,
+        releaseSignal: CompletableDeferred<Unit>,
+        maxDurationMs: Long
+    ): Boolean {
+        if (releaseSignal.isCompleted) return false
+        val currentGeneration = synchronized(lock) { commandGeneration }
+        val ageMs = clockMs() - queuedAtMs
+        if (queuedGeneration != currentGeneration || ageMs > options.commandMaxAgeMs) {
+            val why = if (queuedGeneration != currentGeneration) "after a reconnection" else "after waiting $ageMs ms"
+            fail("Hold command 0x%02X (%s) was discarded $why".format(opcode, action))
+            return false
+        }
+        val game = synchronized(lock) {
+            sessions.mapNotNull { session -> session.appInfo?.takeIf { it.isMyWhoosh }?.let { session to it } }
+        }
+        val targets = game.filter { (_, info) -> info.buttons.isEmpty() || opcode in info.buttons }
+        if (targets.isEmpty()) {
+            if (game.isNotEmpty()) {
+                val builds = game.map { it.second.appVersion }.distinct().joinToString(", ")
+                fail("The connected MyWhoosh ($builds) does not support command 0x%02X (%s)".format(opcode, action.displayName))
+            }
+            return false
+        }
+
+        val press = OpenBikeProtocol.buttonPacket(action, pressed = true)
+        val release = OpenBikeProtocol.buttonPacket(action, pressed = false)
+        var pressed: List<Session> = emptyList()
+        val candidates = targets.map { it.first }
+        val startedAtMs = clockMs()
+        try {
+            pressed = candidates.filter { writeWithin(it, press) }
+            if (pressed.isEmpty()) {
+                fail("MyWhoosh transmission failed")
+                return false
+            }
+            _lastServerErrorFlow.value = null
+            DiagnosticLogger.info(
+                LogCategory.MYWHOOSH,
+                "Sent OpenBikeControl 0x01 HOLD START [${hex(press)}] (${action.name})"
+            )
+            while (
+                !releaseSignal.isCompleted &&
+                synchronized(lock) { commandGeneration == queuedGeneration } &&
+                pressed.any { !it.closed && sessions.contains(it) } &&
+                (clockMs() - startedAtMs) < maxDurationMs
+            ) {
+                withTimeoutOrNull(options.holdPollIntervalMs) { releaseSignal.await() }
+            }
+        } finally {
+            val toRelease = if (pressed.isEmpty()) candidates else pressed
+            withContext(NonCancellable) {
+                toRelease.forEach { writeWithin(it, release) }
+            }
+            DiagnosticLogger.info(
+                LogCategory.MYWHOOSH,
+                "Sent OpenBikeControl 0x01 HOLD RELEASE [${hex(release)}] (${action.name}) after ${clockMs() - startedAtMs}ms"
+            )
+        }
+        return true
     }
 
     private suspend fun sendPulse(

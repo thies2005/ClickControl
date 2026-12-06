@@ -36,6 +36,13 @@ object PresetStore {
         append("3|").append(active.orEmpty()).append('\n')
         presets.forEach { preset ->
             append(preset.id).append('|').append(encode(preset.name)).append('|').append(preset.ankiTarget.name)
+            val timing = preset.gestureTiming.sanitized()
+            if (timing != GestureTimingConfig()) {
+                append("|TIMING,").append(timing.longPressMs)
+                    .append(',').append(timing.doubleTapMs)
+                    .append(',').append(timing.holdMs)
+                    .append(',').append(timing.repeatIntervalMs)
+            }
             preset.bindings.forEach { (key, action) ->
                 append('|').append(key.button.name).append(',').append(key.pressType.name).append(',').append(action.name)
                 preset.inputConfigs[key]?.let { c ->
@@ -59,14 +66,38 @@ object PresetStore {
             val lines = raw?.lines() ?: return null
             val header = lines.first().split('|')
             if (header.firstOrNull() !in listOf("1", "2", "3")) return null
-            val presets = lines.drop(1).filter { it.isNotBlank() }.map { line ->
+            val presets = lines.drop(1).filter { it.isNotBlank() }.mapNotNull { line ->
                 val parts = line.split('|')
+                if (parts.size < 3) return@mapNotNull null
+                val presetName = try { decode(parts[1]) } catch (_: Exception) { return@mapNotNull null }
+                val ankiTarget = try { AnkiTarget.valueOf(parts[2]) } catch (_: Exception) { return@mapNotNull null }
                 val bindings = mutableMapOf<PresetBindingKey, MappedTargetAction>()
                 val configs = mutableMapOf<PresetBindingKey, InputConfig>()
+                var gestureTiming = GestureTimingConfig()
                 parts.drop(3).forEach { entry ->
                     val values = entry.split(',')
-                    val key = PresetBindingKey(ClickButton.valueOf(values[0]), PressType.valueOf(values[1]))
-                    val action = MappedTargetAction.valueOf(values[2])
+                    if (values.firstOrNull() == "TIMING") {
+                        try {
+                            gestureTiming = GestureTimingConfig(
+                                longPressMs = values.getOrNull(1)?.toLongOrNull() ?: GestureTimingConfig().longPressMs,
+                                doubleTapMs = values.getOrNull(2)?.toLongOrNull() ?: GestureTimingConfig().doubleTapMs,
+                                holdMs = values.getOrNull(3)?.toLongOrNull() ?: GestureTimingConfig().holdMs,
+                                repeatIntervalMs = values.getOrNull(4)?.toLongOrNull() ?: GestureTimingConfig().repeatIntervalMs
+                            ).sanitized()
+                        } catch (_: Exception) { /* Keep default timing on malformed metadata. */ }
+                        return@forEach
+                    }
+                    if (values.size < 3) return@forEach
+                    val key = try {
+                        PresetBindingKey(ClickButton.valueOf(values[0]), PressType.valueOf(values[1]))
+                    } catch (_: Exception) {
+                        return@forEach // Skip unrecognized button/press token without wiping the preset.
+                    }
+                    val action = try {
+                        MappedTargetAction.valueOf(values[2])
+                    } catch (_: Exception) {
+                        return@forEach // Skip unrecognized action token without wiping the preset.
+                    }
                     bindings[key] = action
                     if (values.size > 3) try {
                         val c = decode(values[3]).split(';')
@@ -82,7 +113,7 @@ object PresetStore {
                         configs[key] = payload
                     } catch (_: Exception) { /* A bad payload disables only this binding. */ }
                 }
-                MappingPreset(parts[0], decode(parts[1]), AnkiTarget.valueOf(parts[2]), bindings, configs)
+                MappingPreset(parts[0], presetName, ankiTarget, bindings, configs, gestureTiming)
             }
             if (presets.isEmpty() || presets.map { it.id }.distinct().size != presets.size) return null
             presets to header.getOrNull(1)?.takeIf { id -> presets.any { it.id == id } }
@@ -118,9 +149,44 @@ object PresetStore {
         return payload.validFor(action) && payload.repeatWhileHeld
     }
 
+    fun buttonPressProfile(
+        config: AppConfiguration,
+        button: ClickButton
+    ): com.ankiride.bridge.ble.ButtonPressProfile {
+        val preset = active(config) ?: return com.ankiride.bridge.ble.ButtonPressProfile()
+        val canonical = button.canonicalButton
+        val singleKey = PresetBindingKey(canonical, PressType.SINGLE_CLICK)
+        val longKey = PresetBindingKey(canonical, PressType.LONG_PRESS)
+        val doubleKey = PresetBindingKey(canonical, PressType.DOUBLE_TAP)
+        val singleAction = preset.bindings[singleKey] ?: MappedTargetAction.NONE
+        val longAction = preset.bindings[longKey] ?: MappedTargetAction.NONE
+        val doubleAction = preset.bindings[doubleKey] ?: MappedTargetAction.NONE
+        val singleConfig = preset.inputConfigs[singleKey]
+        val repeatEnabled = singleAction.isGenericInput &&
+            singleConfig != null &&
+            singleConfig.validFor(singleAction) &&
+            singleConfig.repeatWhileHeld
+        return com.ankiride.bridge.ble.ButtonPressProfile(
+            repeatEnabled = repeatEnabled,
+            hasDoubleTap = doubleAction != MappedTargetAction.NONE,
+            holdAction = singleAction.takeIf { it.isHoldable },
+            singleAction = singleAction,
+            longPressAction = longAction,
+            doubleTapAction = doubleAction,
+            singleInputConfig = singleConfig,
+            longPressInputConfig = preset.inputConfigs[longKey],
+            doubleTapInputConfig = preset.inputConfigs[doubleKey],
+            presetId = preset.id,
+            presetName = preset.name,
+            ankiTarget = preset.ankiTarget,
+            timing = preset.gestureTiming.sanitized()
+        )
+    }
+
     fun activePresetName(config: AppConfiguration): String = active(config)?.name ?: "Default"
 
     fun standardBindings(): Map<PresetBindingKey, MappedTargetAction> = snapshot("Standard", AnkiTarget.ANKICONNECT) { button, press ->
+        if (press == PressType.DOUBLE_TAP) return@snapshot MappedTargetAction.NONE
         when (button) {
             ClickButton.Y, ClickButton.SHIFT_DOWN_RIGHT -> if (press == PressType.LONG_PRESS) MappedTargetAction.ANKI_UNDO else MappedTargetAction.ANKI_FLIP_OR_AGAIN
             ClickButton.Z -> if (press == PressType.LONG_PRESS) MappedTargetAction.ANKI_UNDO else MappedTargetAction.ANKI_FLIP_OR_HARD

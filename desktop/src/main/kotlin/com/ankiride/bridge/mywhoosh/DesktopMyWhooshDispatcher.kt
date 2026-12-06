@@ -28,4 +28,26 @@ class DesktopMyWhooshDispatcher(
         }
         return false
     }
+
+    override suspend fun hold(
+        action: MyWhooshAction,
+        config: AppConfiguration,
+        releaseSignal: kotlinx.coroutines.CompletableDeferred<Unit>,
+        maxDurationMs: Long
+    ): Boolean {
+        if (openBikeClient.hasMyWhooshClient()) {
+            val held = openBikeClient.holdAction("127.0.0.1", config.openBikeServerPort, action, releaseSignal, maxDurationMs)
+            if (held) return true
+        }
+        val err = openBikeClient.lastServerErrorFlow.value
+        if (err != null) {
+            DiagnosticLogger.error(LogCategory.MYWHOOSH, "Hold blocked ($action): $err")
+        } else {
+            DiagnosticLogger.warn(
+                LogCategory.MYWHOOSH,
+                "Hold ignored ($action): MyWhoosh is not connected yet. In MyWhoosh → Devices → Controllers, select '${openBikeClient.serviceName}' (${openBikeClient.lanEndpointSummary(config.openBikeServerPort)})."
+            )
+        }
+        return false
+    }
 }
