@@ -346,7 +346,7 @@ class DesktopZwiftBleController(
                             if (_connectedLeftMac.value.equals(mac, ignoreCase = true)) {
                                 _connectedLeftMac.value = null
                             }
-                            updateCurrentButtonsAndProcess(System.currentTimeMillis())
+                            updateCurrentButtonsAndProcess()
                         }
                         if (_connectedRightMac.value != null) {
                             _connectionState.value = BleConnectionState.CONNECTED_RIGHT_ONLY
@@ -392,6 +392,20 @@ class DesktopZwiftBleController(
                 if (known && percent != null && percent in 0..ZwiftPacketParser.BATTERY_MAX_PERCENT) {
                     reportBattery(mac!!, percent, fromNotification = parts.getOrNull(2) != "gatt")
                 }
+            }
+
+            line.startsWith("RESET ") -> {
+                val parts = line.removePrefix("RESET ").trim().split(" ", limit = 2)
+                val mac = parts.getOrNull(0)
+                val reason = parts.getOrNull(1) ?: "worker_reset"
+                if (mac != null) {
+                    podActiveMasks.remove(mac)
+                } else {
+                    podActiveMasks.clear()
+                }
+                gestureEngine.reset(suppressHeld = true)
+                com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(null)
+                DiagnosticLogger.warn(LogCategory.BLE, "BLE worker requested button reset (${mac ?: "all"}: $reason)")
             }
 
             line.startsWith("LOG ") -> {

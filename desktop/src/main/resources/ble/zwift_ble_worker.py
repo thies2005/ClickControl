@@ -1,32 +1,65 @@
 #!/usr/bin/env python3
 """
 Zwift Click v2 Cross-Platform BLE Worker
-Connects to Zwift Click / Zwift Play / Ride controllers via Bleak (BlueZ, CoreBluetooth, WinRT).
-Emits STATE, PACKET, and LOG lines to stdout for consumption by DesktopZwiftBleController.
+Connects to Zwift Click / Ride controllers via Bleak (BlueZ, CoreBluetooth, WinRT).
+Emits STATE, PACKET, BATTERY, RESET, and LOG lines to stdout for consumption by
+DesktopZwiftBleController.
+
+BLE link hygiene (notification arrival timestamping, bounded queue overflow reset,
+15s GATT battery health probe, fresh scan before connect, and cross-OS address
+validation) is adapted from `Controller` and `address_usable` in
+benoitzelsmann/swift-click at e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
 """
 
+import argparse
+import asyncio
+import re
+import signal
 import sys
 import time
-import asyncio
-import argparse
-import signal
+from dataclasses import dataclass, field
+from typing import Dict, Optional, Set
 
-# Service and Characteristic UUIDs for Zwift Click & Zwift Play
+# Service and Characteristic UUIDs for Zwift Click & Ride
 ZWIFT_FC82_SERVICE_UUID = "0000fc82-0000-1000-8000-00805f9b34fb"
 ZWIFT_LEGACY_SERVICE_UUID = "00000001-19ca-4651-86e5-fa29dcdd09d1"
 MEASUREMENT_CHAR_UUID = "00000002-19ca-4651-86e5-fa29dcdd09d1"
 CONTROL_POINT_CHAR_UUID = "00000003-19ca-4651-86e5-fa29dcdd09d1"
 COMMAND_RESPONSE_CHAR_UUID = "00000004-19ca-4651-86e5-fa29dcdd09d1"
+BATTERY_LEVEL_CHAR_UUID = "00002a19-0000-1000-8000-00805f9b34fb"
 
 ZWIFT_MANUFACTURER_ID = 0x094A  # 2378 decimal
 RIDE_ON_HANDSHAKE = b"RideOn"   # 526964654F6E
 
+# Canonical Zwift pod device IDs (mirrored 1:1 from Kotlin :core ZwiftPods.kt).
+# Zwift Play (0x02/0x03) is intentionally excluded from automatic right_only/both
+# selection so desktop and Android share one policy source of truth.
 DEVICE_ID_PLAY_RIGHT = 0x02
 DEVICE_ID_PLAY_LEFT = 0x03
 DEVICE_ID_RIGHT_POD = 0x07
 DEVICE_ID_LEFT_POD = 0x08
 DEVICE_ID_CLICK = 0x09
-DEVICE_ID_RIDE_LEFT = 0x0B
+DEVICE_ID_CLICK_V2_RIGHT = 0x0A
+DEVICE_ID_RIDE_LEFT = 0x0B  # Click v2 4-Arrow left pod
+
+RIGHT_POD_TYPES = (DEVICE_ID_RIGHT_POD, DEVICE_ID_CLICK_V2_RIGHT)
+LEFT_POD_TYPES = (DEVICE_ID_LEFT_POD, DEVICE_ID_RIDE_LEFT)
+
+# 4-Arrow (0x0B) keep-alive constants mirrored from Kotlin :core PodKeepAlivePolicy.kt
+FOUR_ARROW_BOOT_BURST_SEC = 2.0
+FOUR_ARROW_REFRESH_AT_SEC = 45.0
+FOUR_ARROW_SILENCE_FACTOR = 2.0
+
+# BLE link hygiene constants
+NOTIFICATION_QUEUE_MAXSIZE = 256
+BATTERY_POLL_INTERVAL_SEC = 15.0
+GATT_IO_TIMEOUT_SEC = 5.0
+
+UNLOCK_REQUEST_PREFIX = bytes((0xFF, 0x03, 0x00, 0x0A, 0x21))
+BUTTON_MESSAGE_IDS = (0x23, 0x37)
+
+_MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+_UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
 
 
 def log(level: str, msg: str):
@@ -44,6 +77,145 @@ def emit_packet(mac: str, hex_bytes: str):
     print(f"PACKET {mac} {hex_bytes}", flush=True)
 
 
+def emit_battery(mac: str, percent: int, source: str = "gatt"):
+    print(f"BATTERY {mac} {percent} {source}", flush=True)
+
+
+def emit_reset(mac: str, reason: str = "queue_overflow"):
+    print(f"RESET {mac} {reason}", flush=True)
+
+
+def address_usable(address: str, platform: Optional[str] = None) -> bool:
+    """
+    Validate a saved BLE address for the current OS.
+    macOS (CoreBluetooth) identifies peripherals by UUID (never MAC), whereas
+    Windows and Linux (BlueZ) use MAC addresses (never CoreBluetooth UUIDs).
+    Adapted from `address_usable` in benoitzelsmann/swift-click@e517a2d (GPL-3.0).
+    """
+    addr = (address or "").strip()
+    if not addr:
+        return False
+    plat = platform or sys.platform
+    if plat == "darwin":
+        return not bool(_MAC_RE.fullmatch(addr))
+    if plat in ("win32", "linux") or plat.startswith("linux"):
+        return not bool(_UUID_RE.fullmatch(addr))
+    return True
+
+
+def is_unlock_request(payload: bytes) -> bool:
+    return len(payload) > len(UNLOCK_REQUEST_PREFIX) and payload[:len(UNLOCK_REQUEST_PREFIX)] == UNLOCK_REQUEST_PREFIX
+
+
+def parse_buttons_held(payload: bytes) -> Optional[bool]:
+    """
+    Return True if any button is held in a 0x23 or 0x37 notification, False if all
+    buttons are released, or None if the payload is not a button-state message.
+    """
+    if not payload:
+        return None
+    msg_id = payload[0]
+    if msg_id == 0x23:
+        if len(payload) < 3 or payload[1] != 0x08:
+            return None
+        val = 0
+        shift = 0
+        idx = 2
+        bytes_read = 0
+        while idx < len(payload):
+            if bytes_read >= 5:
+                return None
+            b = payload[idx]
+            val |= (b & 0x7F) << shift
+            bytes_read += 1
+            idx += 1
+            if (b & 0x80) == 0:
+                active_mask = (~val) & 0x3FFFF
+                return active_mask != 0
+            shift += 7
+        return None
+    if msg_id == 0x37:
+        # Click v1 protobuf: field 1 = plus, field 2 = minus; 0 (ON/default) = pressed, 1 = released.
+        plus = 0
+        minus = 0
+        pos = 1
+        while pos < len(payload):
+            tag = 0
+            shift = 0
+            while pos < len(payload) and shift < 70:
+                b = payload[pos]
+                pos += 1
+                tag |= (b & 0x7F) << shift
+                if (b & 0x80) == 0:
+                    break
+                shift += 7
+            else:
+                return None
+            field_num = tag >> 3
+            wire_type = tag & 7
+            if wire_type == 0:
+                v = 0
+                shift = 0
+                while pos < len(payload) and shift < 70:
+                    b = payload[pos]
+                    pos += 1
+                    v |= (b & 0x7F) << shift
+                    if (b & 0x80) == 0:
+                        break
+                    shift += 7
+                else:
+                    return None
+                if field_num == 1:
+                    plus = v
+                elif field_num == 2:
+                    minus = v
+            elif wire_type == 1:
+                if pos + 8 > len(payload):
+                    return None
+                pos += 8
+            elif wire_type == 2:
+                length = 0
+                shift = 0
+                while pos < len(payload) and shift < 70:
+                    b = payload[pos]
+                    pos += 1
+                    length |= (b & 0x7F) << shift
+                    if (b & 0x80) == 0:
+                        break
+                    shift += 7
+                else:
+                    return None
+                if pos + length > len(payload):
+                    return None
+                pos += length
+            elif wire_type == 5:
+                if pos + 4 > len(payload):
+                    return None
+                pos += 4
+            else:
+                return None
+        return (plus == 0) or (minus == 0)
+    return None
+
+
+@dataclass
+class PodSession:
+    mac: str
+    side: str
+    pod_type: Optional[int]
+    client: object
+    connected_at: float
+    last_packet_at: float
+    last_button_at: float
+    gatt_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=NOTIFICATION_QUEUE_MAXSIZE))
+    unlock_request_seen: bool = False
+    traffic_after_boot: bool = False
+    buttons_held: bool = False
+    refresh_pending: bool = False
+    tasks: list = field(default_factory=list)
+
+
 def _build_arg_parser():
     parser = argparse.ArgumentParser(description="Zwift Click v2 BLE Worker")
     parser.add_argument("--pinned-right", default="", help="Pinned MAC address or UUID for Right Pod")
@@ -51,7 +223,7 @@ def _build_arg_parser():
     parser.add_argument("--pod-mode", default="", choices=["", "single", "right_only", "both"], help="Controller mode")
     parser.add_argument("--right-only", default="true", help="Legacy flag for single/right pod mode (true/false)")
     parser.add_argument("--legacy-shared", default="false", help="Legacy flag for single controller mode (true/false)")
-    parser.add_argument("--left-reconnect-sec", type=int, default=55, help="Periodic reconnect interval for left pod (0=disabled)")
+    parser.add_argument("--left-reconnect-sec", type=int, default=55, help="4-Arrow silence threshold base interval in seconds (0=disabled)")
     parser.add_argument("--scan-test", action="store_true", help="Run in scan-test mode (scan, connect, stream, exit 0)")
     parser.add_argument("--duration", type=int, default=15, help="Duration for scan-test mode in seconds")
     return parser
@@ -95,12 +267,17 @@ def is_zwift_device(device, adv_data) -> bool:
     return False
 
 
+def pod_type_from_adv(adv_data) -> Optional[int]:
+    if adv_data is not None and getattr(adv_data, "manufacturer_data", None):
+        data = adv_data.manufacturer_data.get(ZWIFT_MANUFACTURER_ID, b"")
+        if len(data) > 0:
+            return data[0]
+    return None
+
+
 def is_left_pod(adv_data) -> bool:
-    if adv_data.manufacturer_data and ZWIFT_MANUFACTURER_ID in adv_data.manufacturer_data:
-        data = adv_data.manufacturer_data[ZWIFT_MANUFACTURER_ID]
-        if len(data) > 0 and data[0] in (DEVICE_ID_LEFT_POD, DEVICE_ID_PLAY_LEFT, DEVICE_ID_RIDE_LEFT):
-            return True
-    return False
+    pod_type = pod_type_from_adv(adv_data)
+    return pod_type in LEFT_POD_TYPES
 
 
 def format_bleak_error(err: Exception) -> str:
@@ -113,7 +290,12 @@ def format_bleak_error(err: Exception) -> str:
     return msg or err.__class__.__name__
 
 
-async def setup_and_handshake(client: BleakClient, mac: str, is_current=None) -> bool:
+async def setup_and_handshake(
+    client: BleakClient,
+    mac: str,
+    is_current=None,
+    on_packet=None,
+) -> bool:
     emit_state("HANDSHAKING", mac)
     log("INFO", f"Connected to {mac}. Performing 'RideOn' handshake & characteristic discovery...")
 
@@ -164,8 +346,11 @@ async def setup_and_handshake(client: BleakClient, mac: str, is_current=None) ->
     def notification_handler(sender, data: bytearray):
         if is_current is not None and not is_current():
             return
-        hex_str = data.hex().upper()
-        emit_packet(mac, hex_str)
+        raw = bytes(data)
+        if on_packet is not None:
+            on_packet(raw)
+        else:
+            emit_packet(mac, raw.hex().upper())
 
     if not measurement_char or not control_point_char:
         log("ERROR", f"Required Zwift characteristics missing on {mac}")
@@ -219,10 +404,14 @@ class ZwiftBleWorker:
         pod_mode: str = "",
         right_only: bool = True,
         legacy_shared: bool = False,
-        left_reconnect_sec: int = 55
+        left_reconnect_sec: int = 55,
+        platform: Optional[str] = None,
+        clock=time.monotonic,
     ):
-        self.pinned_right = pinned_right.strip().upper() if pinned_right else ""
-        self.pinned_left = pinned_left.strip().upper() if pinned_left else ""
+        self.platform = platform or sys.platform
+        self.clock = clock
+        self.pinned_right = self._validate_pin(pinned_right, "right")
+        self.pinned_left = self._validate_pin(pinned_left, "left")
         mode = (pod_mode or "").strip().lower()
         if mode in ("single", "right_only", "both"):
             self.pod_mode = mode
@@ -237,12 +426,26 @@ class ZwiftBleWorker:
         self.left_reconnect_sec = max(0, int(left_reconnect_sec))
         self.left_connected_at = None
         self.stop_task = None
-        self.discovered_macs = set()
-        self.reported_unknown = set()
+        self.discovered_macs: Set[str] = set()
+        self.reported_unknown: Set[str] = set()
         self.running = True
-        self.active_clients = {}  # mac -> BleakClient
-        self.connected_macs = set()
-        self.connected_sides = {}
+        self.active_clients: Dict[str, object] = {}  # mac -> BleakClient
+        self.sessions: Dict[str, PodSession] = {}    # mac -> PodSession
+        self.connected_macs: Set[str] = set()
+        self.connected_sides: Dict[str, str] = {}
+
+    def _validate_pin(self, raw_pin: str, label: str) -> str:
+        pin = (raw_pin or "").strip().upper()
+        if not pin:
+            return ""
+        if not address_usable(pin, self.platform):
+            log(
+                "WARN",
+                f"Cleared incompatible saved {label} controller address '{pin}' for platform '{self.platform}' "
+                f"(re-pin on this OS if needed)"
+            )
+            return ""
+        return pin
 
     def _pins(self):
         return {p for p in (self.pinned_right, self.pinned_left) if p}
@@ -252,7 +455,7 @@ class ZwiftBleWorker:
         if mac == self.pinned_right and mac == self.pinned_left:
             return None
         pins = self._pins()
-        data = (adv_data.manufacturer_data or {}).get(ZWIFT_MANUFACTURER_ID, b"")
+        pod_type = pod_type_from_adv(adv_data)
 
         if self.pod_mode == "single":
             if pins and mac not in pins:
@@ -261,14 +464,14 @@ class ZwiftBleWorker:
                 return "LEFT" if "LEFT" not in self.connected_sides.values() else None
             if mac == self.pinned_right:
                 return "RIGHT" if "RIGHT" not in self.connected_sides.values() else None
-            if is_left_pod(adv_data):
+            if pod_type in LEFT_POD_TYPES:
                 return "LEFT" if "LEFT" not in self.connected_sides.values() else None
             return "RIGHT" if "RIGHT" not in self.connected_sides.values() else "LEFT"
 
         if self.pod_mode == "right_only":
             if mac == self.pinned_right:
                 return "RIGHT"
-            if not self.pinned_right and data and data[0] in (DEVICE_ID_RIGHT_POD, DEVICE_ID_PLAY_RIGHT):
+            if not self.pinned_right and pod_type in RIGHT_POD_TYPES:
                 return "RIGHT"
             return None
 
@@ -277,24 +480,165 @@ class ZwiftBleWorker:
             return "RIGHT"
         if mac == self.pinned_left:
             return "LEFT"
-        if data and data[0] in (DEVICE_ID_LEFT_POD, DEVICE_ID_PLAY_LEFT, DEVICE_ID_RIDE_LEFT):
+        if pod_type in LEFT_POD_TYPES:
             return "LEFT" if not self.pinned_left else None
-        if data and data[0] in (DEVICE_ID_RIGHT_POD, DEVICE_ID_PLAY_RIGHT):
+        if pod_type in RIGHT_POD_TYPES:
             return "RIGHT" if not self.pinned_right else None
         return None
 
     def update_connection_state(self, changed_mac: str = ""):
         pass
 
+    def should_refresh_four_arrow(self, session: PodSession, now: Optional[float] = None) -> bool:
+        """
+        Mirror Kotlin :core PodKeepAlivePolicy:
+        Only refresh a 4-Arrow (0x0B) pod when keep-alive is enabled, it requested
+        Zwift's unlock, at least FOUR_ARROW_REFRESH_AT_SEC have elapsed, and no
+        buttons are currently held.
+        """
+        if self.left_reconnect_sec <= 0:
+            return False
+        if session.pod_type != DEVICE_ID_RIDE_LEFT:
+            return False
+        if not session.unlock_request_seen:
+            return False
+        current = self.clock() if now is None else now
+        if (current - session.connected_at) < FOUR_ARROW_REFRESH_AT_SEC:
+            return False
+        if session.buttons_held:
+            session.refresh_pending = True
+            return False
+        return True
+
+    def is_four_arrow_silent(self, session: PodSession, now: Optional[float] = None) -> bool:
+        if self.left_reconnect_sec <= 0 or session.pod_type != DEVICE_ID_RIDE_LEFT:
+            return False
+        current = self.clock() if now is None else now
+        threshold = self.left_reconnect_sec * FOUR_ARROW_SILENCE_FACTOR
+        return (current - session.last_packet_at) >= threshold
+
+    def enqueue_notification(self, session: PodSession, payload: bytes) -> bool:
+        """
+        Stamp arrival time before queuing so a busy queue never causes false idle
+        timeouts. On overflow, drain and emit RESET so Kotlin clears held buttons.
+        """
+        now = self.clock()
+        session.last_packet_at = now
+        if payload[:1] and payload[0] in BUTTON_MESSAGE_IDS:
+            session.last_button_at = now
+        if (now - session.connected_at) >= FOUR_ARROW_BOOT_BURST_SEC:
+            session.traffic_after_boot = True
+        if is_unlock_request(payload):
+            session.unlock_request_seen = True
+        held = parse_buttons_held(payload)
+        if held is not None:
+            session.buttons_held = held
+            if held:
+                session.traffic_after_boot = True
+        try:
+            session.queue.put_nowait(payload)
+            return True
+        except asyncio.QueueFull:
+            while not session.queue.empty():
+                try:
+                    session.queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            session.buttons_held = False
+            log("WARN", f"Notification queue overflow on {session.mac}; resetting button states")
+            emit_reset(session.mac, "queue_overflow")
+            return False
+
+    async def _drain_notifications(self, session: PodSession):
+        while self.running and self.active_clients.get(session.mac) is session.client:
+            payload = await session.queue.get()
+            if self.active_clients.get(session.mac) is not session.client:
+                return
+            emit_packet(session.mac, payload.hex().upper())
+            if session.refresh_pending and not session.buttons_held and self.should_refresh_four_arrow(session):
+                session.refresh_pending = False
+                await self._refresh_session(session, "4-Arrow deferred refresh after button release")
+                return
+
+    async def _battery_health_loop(self, session: PodSession, interval: float = BATTERY_POLL_INTERVAL_SEC):
+        """
+        15s GATT battery read under gatt_lock acts as a dead-link probe to catch
+        silent OS BLE drops where disconnected_callback never fires.
+        """
+        while self.running and self.active_clients.get(session.mac) is session.client:
+            await asyncio.sleep(interval)
+            if not self.running or self.active_clients.get(session.mac) is not session.client:
+                return
+            read_gatt = getattr(session.client, "read_gatt_char", None)
+            if read_gatt is None:
+                return
+            try:
+                async with session.gatt_lock:
+                    value = await asyncio.wait_for(read_gatt(BATTERY_LEVEL_CHAR_UUID), timeout=GATT_IO_TIMEOUT_SEC)
+                if value and len(value) >= 1 and value[0] <= 100:
+                    emit_battery(session.mac, int(value[0]), "gatt")
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                log("WARN", f"Battery health probe failed on {session.mac} ({err}); dropping stale link")
+                await self._refresh_session(session, "battery health probe failed")
+                return
+
+    async def _refresh_session(self, session: PodSession, reason: str):
+        if self.active_clients.get(session.mac) is not session.client:
+            return
+        log("INFO", f"Refreshing {session.mac}: {reason}")
+        self._forget_client(session.mac, session.client)
+        try:
+            await session.client.disconnect()
+        except Exception:
+            pass
+
     def _forget_client(self, mac, client):
         if self.active_clients.get(mac) is not client:
             return
         del self.active_clients[mac]
+        session = self.sessions.pop(mac, None)
+        if session is not None:
+            for task in session.tasks:
+                if not task.done():
+                    task.cancel()
+            session.tasks.clear()
         self.connected_macs.discard(mac)
         if self.connected_sides.pop(mac, None) == "LEFT":
             self.left_connected_at = None
         emit_state("DISCONNECTED", mac)
         self.update_connection_state(mac)
+
+    async def check_four_arrow_watchdogs(self, now: Optional[float] = None):
+        current = self.clock() if now is None else now
+        for session in list(self.sessions.values()):
+            if self.active_clients.get(session.mac) is not session.client:
+                continue
+            if self.is_four_arrow_silent(session, current):
+                await self._refresh_session(
+                    session,
+                    f"4-Arrow pod silent for {int(self.left_reconnect_sec * FOUR_ARROW_SILENCE_FACTOR)}s"
+                )
+            elif self.should_refresh_four_arrow(session, current):
+                await self._refresh_session(
+                    session,
+                    "4-Arrow pod has no Zwift unlock; refreshing ahead of 60s limit"
+                )
+
+    async def _resolve_fresh_device(self, device, mac: str):
+        """
+        Perform a fresh BleakScanner.find_device_by_filter before connecting on
+        Windows/Linux to avoid stale OS GATT handles.
+        """
+        finder = getattr(BleakScanner, "find_device_by_filter", None)
+        if finder is None:
+            return device
+        try:
+            fresh = await finder(lambda d, _adv: d.address.upper() == mac, timeout=4.0)
+            return fresh if fresh is not None else device
+        except Exception:
+            return device
 
     async def run(self):
         log("INFO", f"Starting Zwift BLE Worker (pod_mode={self.pod_mode}, pinned_right='{self.pinned_right}', pinned_left='{self.pinned_left}')")
@@ -302,18 +646,7 @@ class ZwiftBleWorker:
 
         while self.running:
             try:
-                if self.pod_mode == "both" and self.left_reconnect_sec > 0 and self.left_connected_at is not None:
-                    left_macs = [m for m, s in self.connected_sides.items() if s == "LEFT"]
-                    if left_macs and (time.monotonic() - self.left_connected_at) >= self.left_reconnect_sec:
-                        left_mac = left_macs[0]
-                        log("INFO", f"Left pod watchdog refreshing {left_mac} after {self.left_reconnect_sec}s")
-                        client = self.active_clients.get(left_mac)
-                        if client is not None:
-                            self._forget_client(left_mac, client)
-                            try:
-                                await client.disconnect()
-                            except Exception:
-                                pass
+                await self.check_four_arrow_watchdogs()
 
                 if self.pod_mode in ("single", "right_only") and len(self.connected_macs) >= 1:
                     await asyncio.sleep(1.0)
@@ -373,7 +706,7 @@ class ZwiftBleWorker:
 
                     # Only in unpinned 'both' mode do we allow delayed fallback for unidentified pods
                     fallback_side = None
-                    if self.pod_mode == "both":
+                    if self.pod_mode == "both" and pod_type_from_adv(adv_data) is None:
                         if "RIGHT" not in self.connected_sides.values() and not self.pinned_right and mac_upper != self.pinned_left:
                             fallback_side = "RIGHT"
                         elif "LEFT" not in self.connected_sides.values() and not self.pinned_left and mac_upper != self.pinned_right:
@@ -383,8 +716,8 @@ class ZwiftBleWorker:
                         fallback_device = device
                         fallback_adv = adv_data
                         if fallback_first_seen is None:
-                            fallback_first_seen = time.monotonic()
-                        if time.monotonic() - fallback_first_seen >= 0.6:
+                            fallback_first_seen = self.clock()
+                        if self.clock() - fallback_first_seen >= 0.6:
                             found_device = device
                             found_adv = adv_data
                             found_side = fallback_side
@@ -425,7 +758,8 @@ class ZwiftBleWorker:
                     mac_upper = found_device.address.upper()
                     target_side = found_side or self.side_for(mac_upper, found_adv)
                     if target_side:
-                        await self.connect_device(found_device, mac_upper, target_side)
+                        fresh_device = await self._resolve_fresh_device(found_device, mac_upper)
+                        await self.connect_device(fresh_device, mac_upper, target_side, pod_type=pod_type_from_adv(found_adv))
 
                 await asyncio.sleep(0.5)
 
@@ -440,7 +774,7 @@ class ZwiftBleWorker:
                 emit_state("ERROR", friendly)
                 await asyncio.sleep(3.0)
 
-    async def connect_device(self, device, mac: str, side: str):
+    async def connect_device(self, device, mac: str, side: str, pod_type: Optional[int] = None):
         if mac in self.connected_macs or mac in self.active_clients:
             return
 
@@ -482,9 +816,25 @@ class ZwiftBleWorker:
                 emit_state("DISCONNECTED", mac)
                 return
 
+            now = self.clock()
+            session = PodSession(
+                mac=mac,
+                side=side,
+                pod_type=pod_type,
+                client=client,
+                connected_at=now,
+                last_packet_at=now,
+                last_button_at=now,
+            )
             self.active_clients[mac] = client
+            self.sessions[mac] = session
+
+            def on_packet(raw: bytes):
+                if self.running and self.active_clients.get(mac) is client:
+                    self.enqueue_notification(session, raw)
+
             if not self.running or not await setup_and_handshake(
-                client, mac, lambda: self.running and self.active_clients.get(mac) is client
+                client, mac, lambda: self.running and self.active_clients.get(mac) is client, on_packet=on_packet
             ):
                 return
             if not self.running or self.active_clients.get(mac) is not client or not client.is_connected:
@@ -494,7 +844,10 @@ class ZwiftBleWorker:
             self.connected_macs.add(mac)
             self.connected_sides[mac] = side
             if side == "LEFT":
-                self.left_connected_at = time.monotonic()
+                self.left_connected_at = now
+            session.tasks.append(asyncio.create_task(self._drain_notifications(session)))
+            if getattr(client, "read_gatt_char", None) is not None:
+                session.tasks.append(asyncio.create_task(self._battery_health_loop(session)))
             emit_state("CONNECTED_" + side, mac)
             log("INFO", f"Handshake complete & subscribed to notifications on {mac}")
             self.update_connection_state(mac)
@@ -603,8 +956,8 @@ async def run_scan_test(duration: int = 15):
     emit_state("CONNECTED_RIGHT_ONLY", mac)
     log("INFO", f"Streaming live packets for {duration} seconds (press buttons now)...")
 
-    end_time = time.time() + float(duration)
-    while time.time() < end_time and client.is_connected:
+    end_time = time.monotonic() + float(duration)
+    while time.monotonic() < end_time and client.is_connected:
         await asyncio.sleep(0.1)
 
     log("INFO", "Scan test complete. Disconnecting cleanly...")
@@ -627,7 +980,7 @@ def main():
         pod_mode=args.pod_mode,
         right_only=right_only_bool,
         legacy_shared=legacy_shared_bool,
-        left_reconnect_sec=args.left_reconnect_sec
+        left_reconnect_sec=args.left_reconnect_sec,
     )
 
     loop = asyncio.new_event_loop()
