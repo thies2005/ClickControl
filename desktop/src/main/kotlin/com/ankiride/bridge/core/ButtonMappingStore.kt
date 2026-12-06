@@ -23,6 +23,7 @@ object ButtonMappingStore {
     private const val KEY_UBUNTU_HOST = "ubuntu_ankiconnect_host"
     private const val KEY_UBUNTU_PORT = "ubuntu_ankiconnect_port"
     private const val KEY_LEFT_POD_RECONNECT = "left_pod_auto_reconnect_sec"
+    private const val KEY_RIGHT_POD_IDLE_REBOOT = "right_pod_idle_reboot_sec"
     private const val KEY_OPENBIKE_PORT = "open_bike_server_port"
     private const val KEY_PINNED_RIGHT_MAC = "pinned_right_pod_mac"
     private const val KEY_PINNED_LEFT_MAC = "pinned_left_pod_mac"
@@ -83,6 +84,10 @@ object ButtonMappingStore {
             ubuntuAnkiConnectHost = props.getProperty(KEY_UBUNTU_HOST, "127.0.0.1").trim(),
             ubuntuAnkiConnectPort = props.getProperty(KEY_UBUNTU_PORT, "8765").toIntOrNull()?.takeIf { it in 1..65535 } ?: 8765,
             leftPodAutoReconnectSec = props.getProperty(KEY_LEFT_POD_RECONNECT, "55").toIntOrNull()?.coerceAtLeast(0) ?: 55,
+            rightPodIdleRebootSec = props.getProperty(
+                KEY_RIGHT_POD_IDLE_REBOOT,
+                com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC.toString()
+            ).toIntOrNull()?.coerceAtLeast(0) ?: com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
             openBikeServerPort = props.getProperty(KEY_OPENBIKE_PORT, "21587").toIntOrNull()?.takeIf { it in 1..65535 } ?: 21587,
             pinnedRightPodMac = props.getProperty(KEY_PINNED_RIGHT_MAC)?.takeIf { it.isNotBlank() },
             pinnedLeftPodMac = props.getProperty(KEY_PINNED_LEFT_MAC)?.takeIf { it.isNotBlank() }
@@ -133,6 +138,7 @@ object ButtonMappingStore {
         props.setProperty(KEY_UBUNTU_HOST, config.ubuntuAnkiConnectHost.trim())
         props.setProperty(KEY_UBUNTU_PORT, config.ubuntuAnkiConnectPort.toString())
         props.setProperty(KEY_LEFT_POD_RECONNECT, config.leftPodAutoReconnectSec.toString())
+        props.setProperty(KEY_RIGHT_POD_IDLE_REBOOT, config.rightPodIdleRebootSec.coerceAtLeast(0).toString())
         props.setProperty(KEY_OPENBIKE_PORT, config.openBikeServerPort.toString())
         if (!config.pinnedRightPodMac.isNullOrBlank()) props.setProperty(KEY_PINNED_RIGHT_MAC, config.pinnedRightPodMac) else props.remove(KEY_PINNED_RIGHT_MAC)
         if (!config.pinnedLeftPodMac.isNullOrBlank()) props.setProperty(KEY_PINNED_LEFT_MAC, config.pinnedLeftPodMac) else props.remove(KEY_PINNED_LEFT_MAC)
@@ -190,6 +196,10 @@ object ButtonMappingStore {
                 ubuntuAnkiConnectHost = prefs.get(KEY_UBUNTU_HOST, "127.0.0.1"),
                 ubuntuAnkiConnectPort = prefs.getInt(KEY_UBUNTU_PORT, 8765),
                 leftPodAutoReconnectSec = prefs.getInt(KEY_LEFT_POD_RECONNECT, 55),
+                rightPodIdleRebootSec = prefs.getInt(
+                    KEY_RIGHT_POD_IDLE_REBOOT,
+                    com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC
+                ).coerceAtLeast(0),
                 openBikeServerPort = prefs.getInt(KEY_OPENBIKE_PORT, 21587),
                 pinnedRightPodMac = prefs.get(KEY_PINNED_RIGHT_MAC, null),
                 pinnedLeftPodMac = prefs.get(KEY_PINNED_LEFT_MAC, null)
@@ -229,6 +239,7 @@ object ButtonMappingStore {
             prefs.put(KEY_UBUNTU_HOST, config.ubuntuAnkiConnectHost.trim())
             prefs.putInt(KEY_UBUNTU_PORT, config.ubuntuAnkiConnectPort)
             prefs.putInt(KEY_LEFT_POD_RECONNECT, config.leftPodAutoReconnectSec)
+            prefs.putInt(KEY_RIGHT_POD_IDLE_REBOOT, config.rightPodIdleRebootSec.coerceAtLeast(0))
             prefs.putInt(KEY_OPENBIKE_PORT, config.openBikeServerPort)
             if (!config.pinnedRightPodMac.isNullOrBlank()) prefs.put(KEY_PINNED_RIGHT_MAC, config.pinnedRightPodMac) else prefs.remove(KEY_PINNED_RIGHT_MAC)
             if (!config.pinnedLeftPodMac.isNullOrBlank()) prefs.put(KEY_PINNED_LEFT_MAC, config.pinnedLeftPodMac) else prefs.remove(KEY_PINNED_LEFT_MAC)

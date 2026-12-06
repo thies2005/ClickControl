@@ -6,8 +6,9 @@ Emits STATE, PACKET, BATTERY, RESET, and LOG lines to stdout for consumption by
 DesktopZwiftBleController.
 
 BLE link hygiene (notification arrival timestamping, bounded queue overflow reset,
-15s GATT battery health probe, fresh scan before connect, and cross-OS address
-validation) is adapted from `Controller` and `address_usable` in
+15s GATT battery health probe, fresh scan before connect, cross-OS address
+validation, and Right Click v2 volatile 0x18 idle-reboot policy) is adapted from
+`Controller` (`idle_recovery_due`, `recover_before_sleep`) and `address_usable` in
 benoitzelsmann/swift-click at e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
 """
 
@@ -18,6 +19,7 @@ import signal
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Dict, Optional, Set
 
 # Service and Characteristic UUIDs for Zwift Click & Ride
@@ -55,11 +57,22 @@ NOTIFICATION_QUEUE_MAXSIZE = 256
 BATTERY_POLL_INTERVAL_SEC = 15.0
 GATT_IO_TIMEOUT_SEC = 5.0
 
+# Right Click v2 (0x0A) volatile 0x18 idle-reboot constants (mirrored from Kotlin :core PodKeepAlivePolicy.kt).
+# Disabled by default (0) until HIL verification on real hardware.
+RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 0
+RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC = 45
+RIGHT_POD_IDLE_REBOOT_SETTLE_SEC = 0.3
+VOLATILE_IDLE_REBOOT_COMMAND = b"\x18"
+
 UNLOCK_REQUEST_PREFIX = bytes((0xFF, 0x03, 0x00, 0x0A, 0x21))
 BUTTON_MESSAGE_IDS = (0x23, 0x37)
 
 _MAC_RE = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 _UUID_RE = re.compile(r"^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$")
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 def log(level: str, msg: str):
@@ -212,6 +225,8 @@ class PodSession:
     unlock_request_seen: bool = False
     traffic_after_boot: bool = False
     buttons_held: bool = False
+    active_hold_action: bool = False
+    refreshing: bool = False
     refresh_pending: bool = False
     tasks: list = field(default_factory=list)
 
@@ -224,9 +239,29 @@ def _build_arg_parser():
     parser.add_argument("--right-only", default="true", help="Legacy flag for single/right pod mode (true/false)")
     parser.add_argument("--legacy-shared", default="false", help="Legacy flag for single controller mode (true/false)")
     parser.add_argument("--left-reconnect-sec", type=int, default=55, help="4-Arrow silence threshold base interval in seconds (0=disabled)")
+    parser.add_argument(
+        "--right-idle-reboot-sec",
+        type=int,
+        default=RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
+        help="Right Click v2 (0x0A) volatile 0x18 idle-reboot interval in seconds (0=disabled)",
+    )
+    parser.add_argument(
+        "--probe-idle",
+        action="store_true",
+        help="Standalone HIL diagnostic mode for Right Click v2 0x18 idle reboot (defaults interval to 45s if 0 and logs monotonic/UTC timings)",
+    )
     parser.add_argument("--scan-test", action="store_true", help="Run in scan-test mode (scan, connect, stream, exit 0)")
     parser.add_argument("--duration", type=int, default=15, help="Duration for scan-test mode in seconds")
     return parser
+
+
+def parse_worker_args(argv=None):
+    args = _build_arg_parser().parse_args(argv)
+    resolved_idle = max(0, int(args.right_idle_reboot_sec))
+    if args.probe_idle and resolved_idle == 0:
+        resolved_idle = RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
+    args.right_idle_reboot_sec = resolved_idle
+    return args
 
 
 if "--protocol-version" in sys.argv:
@@ -405,6 +440,8 @@ class ZwiftBleWorker:
         right_only: bool = True,
         legacy_shared: bool = False,
         left_reconnect_sec: int = 55,
+        right_idle_reboot_sec: int = RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
+        probe_idle: bool = False,
         platform: Optional[str] = None,
         clock=time.monotonic,
     ):
@@ -424,6 +461,12 @@ class ZwiftBleWorker:
         self.right_only = (self.pod_mode == "right_only")
         self.legacy_shared = (self.pod_mode == "single")
         self.left_reconnect_sec = max(0, int(left_reconnect_sec))
+        self.probe_idle = bool(probe_idle)
+        resolved_idle = max(0, int(right_idle_reboot_sec))
+        if self.probe_idle and resolved_idle == 0:
+            resolved_idle = RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
+        self.right_idle_reboot_sec = resolved_idle
+        self._probe_last_reboot_at: Dict[str, float] = {}
         self.left_connected_at = None
         self.stop_task = None
         self.discovered_macs: Set[str] = set()
@@ -517,6 +560,22 @@ class ZwiftBleWorker:
         threshold = self.left_reconnect_sec * FOUR_ARROW_SILENCE_FACTOR
         return (current - session.last_packet_at) >= threshold
 
+    def idle_recovery_due(self, session: PodSession, now: Optional[float] = None) -> bool:
+        """
+        Return True when a Right Click v2 (0x0A) pod is eligible and due for a
+        volatile 0x18 idle reboot. Strictly excludes Click v1 (0x09) and never
+        fires while any button is held or a hold action is active.
+        Adapted from `idle_recovery_due` in benoitzelsmann/swift-click@e517a2d (GPL-3.0).
+        """
+        if session.pod_type != DEVICE_ID_CLICK_V2_RIGHT:
+            return False
+        if self.right_idle_reboot_sec <= 0:
+            return False
+        if session.buttons_held or session.active_hold_action:
+            return False
+        current = self.clock() if now is None else now
+        return (current - session.last_button_at) >= self.right_idle_reboot_sec
+
     def enqueue_notification(self, session: PodSession, payload: bytes) -> bool:
         """
         Stamp arrival time before queuing so a busy queue never causes false idle
@@ -526,6 +585,8 @@ class ZwiftBleWorker:
         session.last_packet_at = now
         if payload[:1] and payload[0] in BUTTON_MESSAGE_IDS:
             session.last_button_at = now
+            if self.probe_idle:
+                log("INFO", f"[probe-idle] button_press mac={session.mac} mono={now:.3f} utc={_utc_now_iso()}")
         if (now - session.connected_at) >= FOUR_ARROW_BOOT_BURST_SEC:
             session.traffic_after_boot = True
         if is_unlock_request(payload):
@@ -583,6 +644,52 @@ class ZwiftBleWorker:
                 log("WARN", f"Battery health probe failed on {session.mac} ({err}); dropping stale link")
                 await self._refresh_session(session, "battery health probe failed")
                 return
+
+    async def _right_pod_idle_reboot_loop(self, session: PodSession, interval: float = 1.0):
+        """
+        Prevent Right Click v2 (0x0A) 60s deep sleep via volatile 0x18 reboot.
+        Adapted from `recover_before_sleep` in benoitzelsmann/swift-click@e517a2d (GPL-3.0).
+        Only spawned after setup_and_handshake succeeds.
+        """
+        while self.running and self.active_clients.get(session.mac) is session.client:
+            await asyncio.sleep(interval)
+            if not self.running or self.active_clients.get(session.mac) is not session.client:
+                return
+            if not self.idle_recovery_due(session):
+                continue
+            try:
+                async with session.gatt_lock:
+                    # Input or a hold action may have arrived while waiting on gatt_lock.
+                    if not self.idle_recovery_due(session):
+                        continue
+                    if not self.running or self.active_clients.get(session.mac) is not session.client:
+                        return
+                    session.refreshing = True
+                    write_now = self.clock()
+                    if self.probe_idle:
+                        self._probe_last_reboot_at[session.mac] = write_now
+                        log(
+                            "INFO",
+                            f"[probe-idle] write_0x18 mac={session.mac} idle_s={write_now - session.last_button_at:.3f} "
+                            f"mono={write_now:.3f} utc={_utc_now_iso()}",
+                        )
+                    await asyncio.wait_for(
+                        session.client.write_gatt_char(
+                            CONTROL_POINT_CHAR_UUID,
+                            VOLATILE_IDLE_REBOOT_COMMAND,
+                            response=False,
+                        ),
+                        timeout=GATT_IO_TIMEOUT_SEC,
+                    )
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                log("WARN", f"Preventive 0x18 write failed on {session.mac} ({err}); refreshing link")
+                await self._refresh_session(session, f"Idle: 0x18 write failed ({err})")
+                return
+            await asyncio.sleep(RIGHT_POD_IDLE_REBOOT_SETTLE_SEC)
+            await self._refresh_session(session, "Idle: preventive 0x18 reboot")
+            return
 
     async def _refresh_session(self, session: PodSession, reason: str):
         if self.active_clients.get(session.mac) is not session.client:
@@ -784,7 +891,13 @@ class ZwiftBleWorker:
         def on_disconnect(client):
             if self.active_clients.get(mac) is not client:
                 return
-            log("WARN", f"Device disconnected (asleep or out of range): {mac}")
+            sess = self.sessions.get(mac)
+            if sess is not None and sess.refreshing:
+                log("INFO", f"Device disconnected after preventive 0x18 reboot: {mac}")
+            else:
+                log("WARN", f"Device disconnected (asleep or out of range): {mac}")
+            if self.probe_idle:
+                log("INFO", f"[probe-idle] disconnect mac={mac} mono={self.clock():.3f} utc={_utc_now_iso()}")
             self._forget_client(mac, client)
 
         client = None
@@ -841,13 +954,26 @@ class ZwiftBleWorker:
                 return
 
             handshaken = True
+            handshake_now = self.clock()
+            session.last_button_at = handshake_now
             self.connected_macs.add(mac)
             self.connected_sides[mac] = side
             if side == "LEFT":
-                self.left_connected_at = now
+                self.left_connected_at = handshake_now
             session.tasks.append(asyncio.create_task(self._drain_notifications(session)))
             if getattr(client, "read_gatt_char", None) is not None:
                 session.tasks.append(asyncio.create_task(self._battery_health_loop(session)))
+            # Guardrail: only arm Right Click v2 idle reboot after setup_and_handshake succeeds.
+            if pod_type == DEVICE_ID_CLICK_V2_RIGHT and self.right_idle_reboot_sec > 0:
+                session.tasks.append(asyncio.create_task(self._right_pod_idle_reboot_loop(session)))
+            if self.probe_idle:
+                prev_reboot = self._probe_last_reboot_at.pop(mac, None)
+                latency_note = f" reconnect_latency_s={handshake_now - prev_reboot:.3f}" if prev_reboot is not None else ""
+                log(
+                    "INFO",
+                    f"[probe-idle] connected mac={mac} pod_type={pod_type} idle_reboot_sec={self.right_idle_reboot_sec} "
+                    f"mono={handshake_now:.3f} utc={_utc_now_iso()}{latency_note}",
+                )
             emit_state("CONNECTED_" + side, mac)
             log("INFO", f"Handshake complete & subscribed to notifications on {mac}")
             self.update_connection_state(mac)
@@ -970,7 +1096,7 @@ async def run_scan_test(duration: int = 15):
 
 
 def main():
-    args = _build_arg_parser().parse_args()
+    args = parse_worker_args()
     right_only_bool = args.right_only.strip().lower() in ("true", "1", "yes")
     legacy_shared_bool = args.legacy_shared.strip().lower() in ("true", "1", "yes")
 
@@ -981,6 +1107,8 @@ def main():
         right_only=right_only_bool,
         legacy_shared=legacy_shared_bool,
         left_reconnect_sec=args.left_reconnect_sec,
+        right_idle_reboot_sec=args.right_idle_reboot_sec,
+        probe_idle=args.probe_idle,
     )
 
     loop = asyncio.new_event_loop()

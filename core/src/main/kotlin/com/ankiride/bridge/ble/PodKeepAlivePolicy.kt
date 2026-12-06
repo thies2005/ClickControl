@@ -49,7 +49,40 @@ object PodKeepAlivePolicy {
     /** A released pod switches off about a minute later; after this, try again even if it never did. */
     const val LOCKED_RELEASE_HOLD_MS = 300_000L
 
+    // Right Click v2 (0x0A) volatile 0x18 idle-reboot policy.
+    // Adapted from `idle_recovery_due` / `recover_before_sleep` in
+    // benoitzelsmann/swift-click@e517a2dc28b7a6a2ba568389f2964a8e3ccee5a9 (GPL-3.0).
+    // Disabled by default (0) until HIL verification on real hardware.
+    const val RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 0
+    const val RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC = 45
+    const val RIGHT_POD_IDLE_REBOOT_SETTLE_MS = 300L
+    val VOLATILE_IDLE_REBOOT_COMMAND = byteArrayOf(0x18)
+
     fun manages(podType: Byte?): Boolean = podType == FOUR_ARROW_POD_TYPE
+
+    /**
+     * Strictly Click v2 right (0x0A); never Click v1 (0x09) or other pod types.
+     */
+    fun isRightPodIdleRebootEligible(podType: Byte?): Boolean = podType == ZwiftPods.CLICK_V2_RIGHT
+
+    /**
+     * Returns true only when [podType] is eligible (Click v2 right, 0x0A), [idleRebootSec] > 0,
+     * no button is currently held, no hold action is active, and at least [idleRebootSec] seconds
+     * have elapsed since the last button event (or handshake).
+     */
+    fun isRightPodIdleRebootDue(
+        podType: Byte?,
+        idleRebootSec: Int,
+        nowMonotonicMs: Long,
+        lastButtonAtMonotonicMs: Long,
+        anyButtonHeld: Boolean,
+        activeHoldAction: Boolean
+    ): Boolean {
+        if (!isRightPodIdleRebootEligible(podType)) return false
+        if (idleRebootSec <= 0) return false
+        if (anyButtonHeld || activeHoldAction) return false
+        return (nowMonotonicMs - lastButtonAtMonotonicMs) >= idleRebootSec * 1000L
+    }
 
     /** Silence that counts as a stalled session; 0 disables the check. */
     fun silenceThresholdMs(baseIntervalSec: Int): Long =

@@ -100,7 +100,8 @@ class DesktopZwiftBleController(
             currentConfig.podAssignment != config.podAssignment ||
             currentConfig.pinnedRightPodMac != config.pinnedRightPodMac ||
             currentConfig.pinnedLeftPodMac != config.pinnedLeftPodMac ||
-            currentConfig.leftPodAutoReconnectSec != config.leftPodAutoReconnectSec
+            currentConfig.leftPodAutoReconnectSec != config.leftPodAutoReconnectSec ||
+            currentConfig.rightPodIdleRebootSec != config.rightPodIdleRebootSec
         )
         currentConfig = config
         if (presetChanged) {
@@ -171,7 +172,8 @@ class DesktopZwiftBleController(
                         command = mutableListOf(
                             nativeBinary.absolutePath,
                             "--pod-mode", podModeArg,
-                            "--left-reconnect-sec", currentConfig.leftPodAutoReconnectSec.toString()
+                            "--left-reconnect-sec", currentConfig.leftPodAutoReconnectSec.toString(),
+                            "--right-idle-reboot-sec", currentConfig.rightPodIdleRebootSec.toString()
                         )
                     } else {
                         val scriptFile = extractWorkerScript()
@@ -197,7 +199,8 @@ class DesktopZwiftBleController(
                             pythonCmd,
                             scriptFile.absolutePath,
                             "--pod-mode", podModeArg,
-                            "--left-reconnect-sec", currentConfig.leftPodAutoReconnectSec.toString()
+                            "--left-reconnect-sec", currentConfig.leftPodAutoReconnectSec.toString(),
+                            "--right-idle-reboot-sec", currentConfig.rightPodIdleRebootSec.toString()
                         )
                     }
 

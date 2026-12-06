@@ -25,6 +25,7 @@ class DesktopButtonMappingStoreTest {
                 ubuntuAnkiConnectHost = "192.168.1.150",
                 ubuntuAnkiConnectPort = 9999,
                 leftPodAutoReconnectSec = 30,
+                rightPodIdleRebootSec = 45,
                 openBikeServerPort = 25000,
                 pinnedRightPodMac = "AA:BB:CC:11:22:33",
                 pinnedLeftPodMac = "DD:EE:FF:44:55:66"
@@ -44,6 +45,7 @@ class DesktopButtonMappingStoreTest {
             assertEquals(originalConfig.ubuntuAnkiConnectHost, loadedConfig.ubuntuAnkiConnectHost)
             assertEquals(originalConfig.ubuntuAnkiConnectPort, loadedConfig.ubuntuAnkiConnectPort)
             assertEquals(originalConfig.leftPodAutoReconnectSec, loadedConfig.leftPodAutoReconnectSec)
+            assertEquals(originalConfig.rightPodIdleRebootSec, loadedConfig.rightPodIdleRebootSec)
             assertEquals(originalConfig.openBikeServerPort, loadedConfig.openBikeServerPort)
             assertEquals(originalConfig.pinnedRightPodMac, loadedConfig.pinnedRightPodMac)
             assertEquals(originalConfig.pinnedLeftPodMac, loadedConfig.pinnedLeftPodMac)
@@ -64,6 +66,7 @@ class DesktopButtonMappingStoreTest {
         assertFalse(config.hapticFeedbackEnabled)
         assertFalse(config.audioFeedbackEnabled)
         assertTrue(config.autoStartOnControllerWake)
+        assertEquals(0, config.rightPodIdleRebootSec)
     }
 
     @Test

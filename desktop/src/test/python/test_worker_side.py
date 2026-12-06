@@ -251,6 +251,160 @@ class ConnectionLifecycleTest(unittest.IsolatedAsyncioTestCase):
             batt_mock.assert_called_once_with(mac, 87, 'gatt')
             self.assertNotIn(mac, bridge.active_clients)
 
+    async def test_right_click_v2_triggers_0x18_after_45s_idle(self):
+        now = [100.0]
+        bridge = worker.ZwiftBleWorker(pod_mode='right_only', right_idle_reboot_sec=45, clock=lambda: now[0])
+        mac = '02:00:00:00:00:10'
+        writes = []
+
+        class WriteClient(FakeClient):
+            async def write_gatt_char(self, uuid, data, response=True):
+                writes.append((uuid, data, response))
+
+        client = WriteClient(object(), lambda _c: None, 10.0)
+        client.is_connected = True
+        session = worker.PodSession(
+            mac=mac,
+            side='RIGHT',
+            pod_type=worker.DEVICE_ID_CLICK_V2_RIGHT,
+            client=client,
+            connected_at=100.0,
+            last_packet_at=100.0,
+            last_button_at=100.0,
+        )
+        bridge.active_clients[mac] = client
+        bridge.sessions[mac] = session
+        bridge.connected_macs.add(mac)
+        bridge.connected_sides[mac] = 'RIGHT'
+
+        # Not due at 44.9s
+        now[0] = 144.9
+        self.assertFalse(bridge.idle_recovery_due(session))
+
+        # Due at 45.0s -> writes 0x18 with response=False and refreshes session
+        now[0] = 145.0
+        self.assertTrue(bridge.idle_recovery_due(session))
+        with patch.object(worker, 'RIGHT_POD_IDLE_REBOOT_SETTLE_SEC', 0.01), patch.object(worker, 'emit_state'):
+            await bridge._right_pod_idle_reboot_loop(session, interval=0.01)
+
+        self.assertEqual([(worker.CONTROL_POINT_CHAR_UUID, b'\x18', False)], writes)
+        self.assertTrue(session.refreshing)
+        self.assertNotIn(mac, bridge.active_clients)
+
+    async def test_button_notification_resets_last_button_at_and_hold_suppresses_0x18(self):
+        now = [100.0]
+        bridge = worker.ZwiftBleWorker(pod_mode='right_only', right_idle_reboot_sec=45, clock=lambda: now[0])
+        mac = '02:00:00:00:00:11'
+        session = worker.PodSession(
+            mac=mac,
+            side='RIGHT',
+            pod_type=worker.DEVICE_ID_CLICK_V2_RIGHT,
+            client=object(),
+            connected_at=100.0,
+            last_packet_at=100.0,
+            last_button_at=100.0,
+        )
+
+        # Button press at t=140 resets last_button_at
+        now[0] = 140.0
+        bridge.enqueue_notification(session, bytes((0x23, 0x08, 0xFE, 0x01)))
+        self.assertEqual(140.0, session.last_button_at)
+        self.assertTrue(session.buttons_held)
+
+        # Even at t=200 (60s later), held button suppresses 0x18
+        now[0] = 200.0
+        self.assertFalse(bridge.idle_recovery_due(session))
+
+        # Release button at t=200 -> last_button_at updated to 200, not due yet
+        bridge.enqueue_notification(session, bytes((0x23, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F)))
+        self.assertFalse(session.buttons_held)
+        self.assertEqual(200.0, session.last_button_at)
+        self.assertFalse(bridge.idle_recovery_due(session))
+
+        # Advance 45s -> due unless active_hold_action is set
+        now[0] = 245.0
+        session.active_hold_action = True
+        self.assertFalse(bridge.idle_recovery_due(session))
+        session.active_hold_action = False
+        self.assertTrue(bridge.idle_recovery_due(session))
+
+    async def test_input_arriving_during_gatt_lock_contention_aborts_0x18(self):
+        now = [145.0]
+        bridge = worker.ZwiftBleWorker(pod_mode='right_only', right_idle_reboot_sec=45, clock=lambda: now[0])
+        mac = '02:00:00:00:00:12'
+        writes = []
+
+        class WriteClient(FakeClient):
+            async def write_gatt_char(self, uuid, data, response=True):
+                writes.append((uuid, data, response))
+
+        client = WriteClient(object(), lambda _c: None, 10.0)
+        client.is_connected = True
+        session = worker.PodSession(
+            mac=mac,
+            side='RIGHT',
+            pod_type=worker.DEVICE_ID_CLICK_V2_RIGHT,
+            client=client,
+            connected_at=100.0,
+            last_packet_at=100.0,
+            last_button_at=100.0,
+        )
+        bridge.active_clients[mac] = client
+        bridge.sessions[mac] = session
+        bridge.connected_macs.add(mac)
+        bridge.connected_sides[mac] = 'RIGHT'
+
+        # Hold gatt_lock before starting the idle-reboot loop so the loop blocks waiting on gatt_lock
+        await session.gatt_lock.acquire()
+        loop_task = asyncio.create_task(bridge._right_pod_idle_reboot_loop(session, interval=0.01))
+        try:
+            await asyncio.sleep(0.03)
+            # Button notification arrives while gatt_lock is held
+            now[0] = 145.5
+            bridge.enqueue_notification(session, bytes((0x23, 0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F)))
+            session.gatt_lock.release()
+            await asyncio.sleep(0.03)
+            self.assertEqual([], writes)
+            self.assertFalse(session.refreshing)
+            self.assertIn(mac, bridge.active_clients)
+        finally:
+            loop_task.cancel()
+            try:
+                await loop_task
+            except asyncio.CancelledError:
+                pass
+
+    async def test_click_v1_never_triggers_0x18_and_does_not_spawn_loop(self):
+        now = [100.0]
+        bridge = worker.ZwiftBleWorker(pod_mode='single', right_idle_reboot_sec=45, clock=lambda: now[0])
+        mac = '02:00:00:00:00:13'
+        with patch.object(worker, 'BleakClient', FakeClient), \
+                patch.object(worker, 'setup_and_handshake', return_value=True), \
+                patch.object(worker, 'emit_state'):
+            await bridge.connect_device(object(), mac, 'RIGHT', pod_type=worker.DEVICE_ID_CLICK)
+            session = bridge.sessions[mac]
+            now[0] = 500.0
+            self.assertFalse(bridge.idle_recovery_due(session))
+            # Only _drain_notifications should be spawned (FakeClient has no read_gatt_char, and Click v1 must not spawn idle reboot)
+            self.assertEqual(1, len(session.tasks))
+            await bridge.stop()
+
+    def test_probe_idle_cli_defaults_right_idle_reboot_sec_to_45(self):
+        default_args = worker.parse_worker_args([])
+        self.assertEqual(0, default_args.right_idle_reboot_sec)
+        self.assertFalse(default_args.probe_idle)
+
+        probe_args = worker.parse_worker_args(['--probe-idle'])
+        self.assertTrue(probe_args.probe_idle)
+        self.assertEqual(45, probe_args.right_idle_reboot_sec)
+
+        explicit_args = worker.parse_worker_args(['--probe-idle', '--right-idle-reboot-sec', '30'])
+        self.assertTrue(explicit_args.probe_idle)
+        self.assertEqual(30, explicit_args.right_idle_reboot_sec)
+
+        explicit_worker = worker.ZwiftBleWorker(probe_idle=True)
+        self.assertEqual(45, explicit_worker.right_idle_reboot_sec)
+
 
 if __name__ == '__main__':
     unittest.main()

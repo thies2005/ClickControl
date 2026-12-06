@@ -17,6 +17,7 @@ object ButtonMappingStore {
     private const val KEY_UBUNTU_HOST = "ubuntu_ankiconnect_host"
     private const val KEY_UBUNTU_PORT = "ubuntu_ankiconnect_port"
     private const val KEY_OPENBIKE_PORT = "open_bike_server_port"
+    private const val KEY_RIGHT_POD_IDLE_REBOOT = "right_pod_idle_reboot_sec"
     private const val KEY_TOUCH_FALLBACK = "touch_fallback"
     private const val KEY_THEME_MODE = "theme_mode"
     private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
@@ -54,6 +55,10 @@ object ButtonMappingStore {
             ubuntuAnkiConnectHost = prefs.getString(KEY_UBUNTU_HOST, "192.168.1.100") ?: "192.168.1.100",
             ubuntuAnkiConnectPort = prefs.getInt(KEY_UBUNTU_PORT, 8765),
             openBikeServerPort = prefs.getInt(KEY_OPENBIKE_PORT, 21587),
+            rightPodIdleRebootSec = prefs.getInt(
+                KEY_RIGHT_POD_IDLE_REBOOT,
+                com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC
+            ).coerceAtLeast(0),
             useMyShiftTouchFallbackWhenNoClient = prefs.getBoolean(KEY_TOUCH_FALLBACK, false),
             themeMode = prefs.getString(KEY_THEME_MODE, null)
                 ?.let { raw -> AppThemeMode.entries.firstOrNull { it.name == raw } }
@@ -88,6 +93,7 @@ object ButtonMappingStore {
             .putString(KEY_UBUNTU_HOST, config.ubuntuAnkiConnectHost.trim())
             .putInt(KEY_UBUNTU_PORT, config.ubuntuAnkiConnectPort)
             .putInt(KEY_OPENBIKE_PORT, config.openBikeServerPort)
+            .putInt(KEY_RIGHT_POD_IDLE_REBOOT, config.rightPodIdleRebootSec.coerceAtLeast(0))
             .putBoolean(KEY_TOUCH_FALLBACK, config.useMyShiftTouchFallbackWhenNoClient)
             .putString(KEY_THEME_MODE, config.themeMode.name)
             .putBoolean(KEY_DYNAMIC_COLOR, config.dynamicColorEnabled)

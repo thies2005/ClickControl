@@ -839,6 +839,28 @@ fun DesktopAppUi(
                                 }
                             }
 
+                            AdwPreferencesGroup(
+                                title = "Right Click v2 Keep-Alive (Experimental)",
+                                description = "Pending hardware verification. Off by default."
+                            ) {
+                                AdwSwitchRow(
+                                    title = "Prevent Right Click v2 idle sleep (45 s)",
+                                    subtitle = "Sends a volatile 0x18 reboot to Right Click v2 (0x0A) after 45 s idle to avoid 60 s deep sleep; briefly reconnects.",
+                                    checked = config.rightPodIdleRebootSec > 0,
+                                    onCheckedChange = { enabled ->
+                                        onConfigChange(
+                                            config.copy(
+                                                rightPodIdleRebootSec = if (enabled) {
+                                                    com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_RECOMMENDED_SEC
+                                                } else {
+                                                    com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC
+                                                }
+                                            )
+                                        )
+                                    }
+                                )
+                            }
+
                             OutlinedButton(
                                 onClick = { showAdvanced = !showAdvanced },
                                 shape = RoundedCornerShape(8.dp),

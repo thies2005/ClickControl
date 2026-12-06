@@ -49,6 +49,7 @@ class ZwiftBleController(
         val RIDE_ON_HANDSHAKE = byteArrayOf(0x52, 0x69, 0x64, 0x65, 0x4F, 0x6E) // "RideOn"
 
         private const val WATCHDOG_POLL_MS = 500L
+        private const val RIGHT_POD_IDLE_POLL_MS = 1_000L
 
         private val _discoveredAddresses = MutableStateFlow<List<String>>(emptyList())
         val discoveredAddresses: StateFlow<List<String>> = _discoveredAddresses.asStateFlow()
@@ -80,10 +81,12 @@ class ZwiftBleController(
         onRepeatReleased = { button -> com.ankiride.bridge.service.AndroidGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton) },
         profileProvider = { button -> PresetStore.buttonPressProfile(currentConfig, button) },
         onHoldStarted = { button, action ->
+            activeHoldButtons.add(button)
             val event = ButtonHoldEvent(button, action, isStart = true)
             if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
         },
         onHoldReleased = { button ->
+            activeHoldButtons.remove(button)
             val event = ButtonHoldEvent(button, MappedTargetAction.NONE, isStart = false)
             if (!_holdEvents.tryEmit(event)) scope.launch { _holdEvents.emit(event) }
         }
@@ -104,6 +107,9 @@ class ZwiftBleController(
     private val podActiveMasks = ConcurrentHashMap<String, Int>() // address -> last activeMask
     private val lastLoggedPayloadHex = ConcurrentHashMap<String, String>()
     private val lastPacketAtMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of the newest notification
+    private val lastButtonAtMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of newest button message (0x23/0x37) or handshake
+    private val activeHoldButtons = ConcurrentHashMap.newKeySet<ClickButton>() // buttons currently executing a hold action
+    private val refreshingPods = ConcurrentHashMap.newKeySet<String>() // addresses undergoing intentional 0x18 volatile idle reboot
     private val fourArrowSessions = ConcurrentHashMap<String, FourArrowSession>() // address -> state of the running 4-Arrow handshake
     private val advertLastMs = ConcurrentHashMap<String, Long>() // address -> elapsedRealtime() of its newest advertisement
     private val pendingReleaseHoldMs = ConcurrentHashMap<String, Long>() // address -> reconnect hold asked for by the release in progress
@@ -122,6 +128,8 @@ class ZwiftBleController(
 
     /** One watchdog per connected 4-Arrow pod address, so two pods in two-controller mode are both followed. */
     private val fourArrowWatchdogs = ConcurrentHashMap<String, Job>()
+    /** One volatile 0x18 idle-reboot watchdog per connected Right Click v2 (0x0A) pod address. */
+    private val rightPodIdleWatchdogs = ConcurrentHashMap<String, Job>()
 
     private val _controllerNotice = MutableStateFlow<PodKeepAlivePolicy.Notice?>(null)
     /** What the user should know about the connected 4-Arrow pod; null while it simply works. */
@@ -184,6 +192,7 @@ class ZwiftBleController(
         val ownershipChanged = currentConfig.podAssignment != config.podAssignment ||
             currentConfig.pinnedRightPodMac != config.pinnedRightPodMac ||
             currentConfig.pinnedLeftPodMac != config.pinnedLeftPodMac
+        val idleRebootChanged = currentConfig.rightPodIdleRebootSec != config.rightPodIdleRebootSec
         currentConfig = config
         if (presetChanged) {
             // In-flight button presses finish using their press-start snapshot; only cancel queued repeats.
@@ -192,6 +201,13 @@ class ZwiftBleController(
         if (ownershipChanged && isScanning) {
             disconnect()
             startScanAndConnect(config)
+        } else if (idleRebootChanged) {
+            connectedPods.keys.forEach { address ->
+                val podType = podTypes[address]
+                if (PodKeepAlivePolicy.isRightPodIdleRebootEligible(podType)) {
+                    armRightPodIdleRebootWatchdog(address, podType)
+                }
+            }
         }
     }
 
@@ -323,7 +339,11 @@ class ZwiftBleController(
                 _connectionState.value = BleConnectionState.HANDSHAKING
                 gatt.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
-                DiagnosticLogger.warn(LogCategory.BLE, "GATT disconnected from ${device.address} (status=$status)")
+                if (refreshingPods.remove(device.address)) {
+                    DiagnosticLogger.info(LogCategory.BLE, "GATT disconnected from ${device.address} after preventive 0x18 idle reboot (status=$status)")
+                } else {
+                    DiagnosticLogger.warn(LogCategory.BLE, "GATT disconnected from ${device.address} (status=$status)")
+                }
                 if (gatt != null && activeGatts[device.address] !== gatt) {
                     // Callbacks need not run on the thread that called connectGatt(), so an attempt can end
                     // before connectToDevice() registers its client. End the attempt, or the registration
@@ -405,14 +425,21 @@ class ZwiftBleController(
         override fun onCharacteristicWrite(gatt: BluetoothGatt?, characteristic: BluetoothGattCharacteristic?, status: Int) {
             if (!isLiveClient(device.address, attempt, gatt)) return
             if (characteristic?.uuid != CONTROL_POINT_CHAR_UUID) return
+            // Ignore write callbacks for post-handshake control commands (e.g. volatile 0x18 idle reboot).
+            if (refreshingPods.contains(device.address) || connectedPods.containsKey(device.address)) return
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 connectedPods[device.address] = isLeftPod
+                lastButtonAtMs[device.address] = SystemClock.elapsedRealtime()
                 if (isLeftPod) _lastLeftMac.value = device.address
                 else _lastRightMac.value = device.address
                 DiagnosticLogger.info(LogCategory.BLE, "'RideOn' handshake complete on ${device.address}")
                 updateConnectionState()
                 if (PodKeepAlivePolicy.manages(podType)) {
                     armFourArrowWatchdog(device)
+                }
+                // Guardrail: only arm the Right Click v2 idle-reboot watchdog after CCCD writes and RideOn complete.
+                if (PodKeepAlivePolicy.isRightPodIdleRebootEligible(podType)) {
+                    armRightPodIdleRebootWatchdog(device.address, podType)
                 }
             } else if (gatt != null && rideOnRetried[device.address] != true) {
                 rideOnRetried[device.address] = true
@@ -499,6 +526,9 @@ class ZwiftBleController(
         val msgId = value[0]
         // Ignore the periodic idle keep-alive heartbeat (0x15).
         if (msgId == 0x15.toByte()) return
+        if (msgId == ZwiftPacketParser.MSG_KEYPAD_STATUS || msgId == ZwiftPacketParser.MSG_CLICK_V1_SHIFT) {
+            lastButtonAtMs[address] = now
+        }
         // `19 10 <percent>` is the pod's battery level, not a button state.
         if (msgId == ZwiftPacketParser.MSG_BATTERY_STATUS) {
             ZwiftPacketParser.parseBatteryPercent(value)?.let { reportBattery(address, it, fromNotification = true) }
@@ -567,15 +597,89 @@ class ZwiftBleController(
             else -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         }
 
+        writeControlPointCommand(gatt, controlChar, RIDE_ON_HANDSHAKE, writeType)
+    }
+
+    private fun writeControlPointCommand(
+        gatt: BluetoothGatt,
+        controlChar: BluetoothGattCharacteristic,
+        payload: ByteArray,
+        writeType: Int
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            gatt.writeCharacteristic(controlChar, RIDE_ON_HANDSHAKE, writeType)
+            gatt.writeCharacteristic(controlChar, payload, writeType)
         } else {
             @Suppress("DEPRECATION")
             controlChar.writeType = writeType
             @Suppress("DEPRECATION")
-            controlChar.value = RIDE_ON_HANDSHAKE
+            controlChar.value = payload
             @Suppress("DEPRECATION")
             gatt.writeCharacteristic(controlChar)
+        }
+    }
+
+    /**
+     * Prevents Right Click v2 (0x0A) 60 s deep sleep via volatile 0x18 reboot when enabled.
+     * Adapted from `recover_before_sleep` in benoitzelsmann/swift-click@e517a2d (GPL-3.0).
+     * Armed only after CCCD writes and RideOn handshake succeed.
+     */
+    private fun armRightPodIdleRebootWatchdog(address: String, podType: Byte?) {
+        rightPodIdleWatchdogs.remove(address)?.cancel()
+        if (!PodKeepAlivePolicy.isRightPodIdleRebootEligible(podType)) return
+        if (currentConfig.rightPodIdleRebootSec <= 0) return
+        rightPodIdleWatchdogs[address] = scope.launch {
+            while (isActive) {
+                delay(RIGHT_POD_IDLE_POLL_MS)
+                val lastBtn = lastButtonAtMs[address] ?: return@launch
+                if (!PodKeepAlivePolicy.isRightPodIdleRebootDue(
+                        podType = podType,
+                        idleRebootSec = currentConfig.rightPodIdleRebootSec,
+                        nowMonotonicMs = SystemClock.elapsedRealtime(),
+                        lastButtonAtMonotonicMs = lastBtn,
+                        anyButtonHeld = (podActiveMasks[address] ?: 0) != 0,
+                        activeHoldAction = activeHoldButtons.isNotEmpty()
+                    )
+                ) {
+                    continue
+                }
+                val gattToDisconnect: BluetoothGatt? = synchronized(gattLock) {
+                    val liveGatt = activeGatts[address] ?: return@synchronized null
+                    val recheckLastBtn = lastButtonAtMs[address] ?: return@synchronized null
+                    // Input or a hold action may have arrived while waiting on gattLock.
+                    if (!PodKeepAlivePolicy.isRightPodIdleRebootDue(
+                            podType = podType,
+                            idleRebootSec = currentConfig.rightPodIdleRebootSec,
+                            nowMonotonicMs = SystemClock.elapsedRealtime(),
+                            lastButtonAtMonotonicMs = recheckLastBtn,
+                            anyButtonHeld = (podActiveMasks[address] ?: 0) != 0,
+                            activeHoldAction = activeHoldButtons.isNotEmpty()
+                        )
+                    ) {
+                        return@synchronized null
+                    }
+                    val service = liveGatt.getService(ZWIFT_FC82_SERVICE_UUID)
+                        ?: liveGatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
+                        ?: return@synchronized null
+                    val controlChar = service.getCharacteristic(CONTROL_POINT_CHAR_UUID)
+                        ?: return@synchronized null
+                    refreshingPods.add(address)
+                    DiagnosticLogger.info(
+                        LogCategory.BLE,
+                        "Right Click v2 $address idle for ${currentConfig.rightPodIdleRebootSec}s; sending volatile 0x18 reboot"
+                    )
+                    writeControlPointCommand(
+                        liveGatt,
+                        controlChar,
+                        PodKeepAlivePolicy.VOLATILE_IDLE_REBOOT_COMMAND,
+                        BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+                    )
+                    liveGatt
+                }
+                if (gattToDisconnect == null) continue
+                delay(PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_SETTLE_MS)
+                forceDisconnect(address, gattToDisconnect)
+                return@launch
+            }
         }
     }
 
@@ -684,6 +788,7 @@ class ZwiftBleController(
         gatt?.close()
         if (gatt != null && !activeGatts.remove(address, gatt)) return
         fourArrowWatchdogs.remove(address)?.cancel()
+        rightPodIdleWatchdogs.remove(address)?.cancel()
         connectedPods.remove(address)
         podActiveMasks.remove(address)
         _podBattery.update { it - address }
@@ -691,6 +796,8 @@ class ZwiftBleController(
         subscribedNotifyChars.remove(address)
         rideOnRetried.remove(address)
         lastPacketAtMs.remove(address)
+        lastButtonAtMs.remove(address)
+        refreshingPods.remove(address)
         fourArrowSessions.remove(address)
         val holdMs = pendingReleaseHoldMs.remove(address) ?: 0L
         if (PodKeepAlivePolicy.manages(podTypes[address])) {
@@ -705,6 +812,7 @@ class ZwiftBleController(
             }
         }
         val remainingMask = podActiveMasks.values.fold(0) { acc, mask -> acc or mask }
+        activeHoldButtons.removeAll { (remainingMask and it.bitmask) == 0 }
         gestureEngine.clearDisconnectedButtons(remainingMask)
         updatePressedButtonsFlow(remainingMask)
         updateConnectionState()
@@ -713,6 +821,8 @@ class ZwiftBleController(
     override fun disconnect() {
         fourArrowWatchdogs.values.forEach { it.cancel() }
         fourArrowWatchdogs.clear()
+        rightPodIdleWatchdogs.values.forEach { it.cancel() }
+        rightPodIdleWatchdogs.clear()
         _controllerNotice.value = null
         tickerJob?.cancel()
         tickerJob = null
@@ -736,6 +846,9 @@ class ZwiftBleController(
         subscribedNotifyChars.clear()
         rideOnRetried.clear()
         lastPacketAtMs.clear()
+        lastButtonAtMs.clear()
+        refreshingPods.clear()
+        activeHoldButtons.clear()
         fourArrowSessions.clear()
         advertLastMs.clear()
         pendingReleaseHoldMs.clear()

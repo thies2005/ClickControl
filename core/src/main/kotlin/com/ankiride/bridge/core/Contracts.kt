@@ -399,6 +399,8 @@ data class AppConfiguration(
     // the pod has stayed silent for twice this long (0 disables the whole check). Desktop: periodic
     // left-pod reconnect interval in two-controller mode (0 disables it).
     val leftPodAutoReconnectSec: Int = 55,
+    // Right Click v2 (0x0A) volatile 0x18 idle-reboot interval in seconds (0 = disabled by default until HIL verified).
+    val rightPodIdleRebootSec: Int = com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC,
     val openBikeServerPort: Int = 21587,
     val useMyShiftTouchFallbackWhenNoClient: Boolean = false,
     val pinnedRightPodMac: String? = null,
