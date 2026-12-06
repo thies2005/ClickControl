@@ -1,6 +1,7 @@
 package com.ankiride.bridge.anki
 
 import android.accessibilityservice.AccessibilityService
+import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import com.ankiride.bridge.service.externalApplicationWindow
 import com.ankiride.bridge.core.AnkiAction
@@ -79,9 +80,10 @@ class AnkiWebAccessibilityBridge {
             return false
         }
 
-        val browserRoot = service.externalApplicationWindow { it in BROWSER_PACKAGES }?.root
+        val target = service.externalApplicationWindow { it in BROWSER_PACKAGES }
+        val browserRoot = target?.root
 
-        if (browserRoot == null) {
+        if (target == null || browserRoot == null) {
             DiagnosticLogger.warn(LogCategory.ANKI, "Cannot dispatch AnkiWeb $action: no supported browser visible on screen")
             return false
         }
@@ -91,7 +93,7 @@ class AnkiWebAccessibilityBridge {
             return false
         }
 
-        if (findAndClickWebButton(browserRoot, action, nowMs)) {
+        if (findAndClickWebButton(browserRoot, action, nowMs, target.bounds.toRect())) {
             return true
         }
 
@@ -116,7 +118,8 @@ class AnkiWebAccessibilityBridge {
     fun findAndClickWebButton(
         root: AccessibilityNodeInfo?,
         action: AnkiAction,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        windowBounds: Rect? = null
     ): Boolean {
         if (root == null || root.packageName?.toString() !in BROWSER_PACKAGES) return false
         if (root.isPassword || !containsAnkiWebMarker(root)) return false
@@ -124,14 +127,14 @@ class AnkiWebAccessibilityBridge {
         return when (action) {
             AnkiAction.UNDO, AnkiAction.BURY -> false
             AnkiAction.FLIP_CARD -> {
-                val flipped = clickMatchingButton(root, SHOW_ANSWER_LABELS, action)
+                val flipped = clickMatchingButton(root, SHOW_ANSWER_LABELS, action, windowBounds)
                 if (flipped) lastFlipTimestampMs = nowMs
                 flipped
             }
-            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, AGAIN_LABELS, action, nowMs)
-            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, HARD_LABELS, action, nowMs)
-            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, GOOD_LABELS, action, nowMs)
-            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASY_LABELS, action, nowMs)
+            AnkiAction.FLIP_OR_AGAIN -> clickShowAnswerOrEase(root, AGAIN_LABELS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_HARD -> clickShowAnswerOrEase(root, HARD_LABELS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_GOOD -> clickShowAnswerOrEase(root, GOOD_LABELS, action, nowMs, windowBounds)
+            AnkiAction.FLIP_OR_EASY -> clickShowAnswerOrEase(root, EASY_LABELS, action, nowMs, windowBounds)
         }
     }
 
@@ -139,9 +142,10 @@ class AnkiWebAccessibilityBridge {
         root: AccessibilityNodeInfo,
         easeLabels: List<String>,
         action: AnkiAction,
-        nowMs: Long
+        nowMs: Long,
+        windowBounds: Rect?
     ): Boolean {
-        if (clickMatchingButton(root, SHOW_ANSWER_LABELS, AnkiAction.FLIP_CARD)) {
+        if (clickMatchingButton(root, SHOW_ANSWER_LABELS, AnkiAction.FLIP_CARD, windowBounds)) {
             lastFlipTimestampMs = nowMs
             DiagnosticLogger.info(LogCategory.ANKI, "AnkiWeb: Flipped card via Show Answer (armed 350ms bounce guard)")
             return true
@@ -150,13 +154,14 @@ class AnkiWebAccessibilityBridge {
             DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb Bounce Guard (350ms) blocked double-press for $action")
             return false
         }
-        return clickMatchingButton(root, easeLabels, action)
+        return clickMatchingButton(root, easeLabels, action, windowBounds)
     }
 
     private fun clickMatchingButton(
         root: AccessibilityNodeInfo,
         labels: List<String>,
-        action: AnkiAction
+        action: AnkiAction,
+        windowBounds: Rect?
     ): Boolean {
         val candidates = ArrayList<AccessibilityNodeInfo>()
         collectButtonNodes(root, candidates, depth = 0)
@@ -164,7 +169,7 @@ class AnkiWebAccessibilityBridge {
             val text = node.text?.toString()
             val desc = node.contentDescription?.toString()
             if (matchesButtonLabel(text, labels) || matchesButtonLabel(desc, labels)) {
-                if (clickNodeOrParent(node)) {
+                if (clickNodeOrParent(node, root.windowId, windowBounds)) {
                     DiagnosticLogger.info(LogCategory.ANKI, "AnkiWeb clicked button '${text ?: desc}' for $action")
                     return true
                 }
@@ -192,11 +197,17 @@ class AnkiWebAccessibilityBridge {
         }
     }
 
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
+    private fun clickNodeOrParent(node: AccessibilityNodeInfo, windowId: Int, windowBounds: Rect?): Boolean {
         var current: AccessibilityNodeInfo? = node
         var depth = 0
         while (current != null && depth < 5) {
             if (current.isPassword) return false
+            if (windowBounds != null) {
+                if (current.windowId != windowId) return false
+                val bounds = Rect()
+                current.getBoundsInScreen(bounds)
+                if (bounds.isEmpty || !windowBounds.contains(bounds)) return false
+            }
             if (current.isClickable && current.isEnabled) {
                 return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }

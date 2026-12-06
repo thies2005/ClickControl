@@ -9,20 +9,14 @@
 ClickControl uses GPL-3.0-or-later (SPDX). See the root LICENSE. Dependency
 licenses and notices remain applicable.
 
-Every push is checked. Pushes to main automatically build signed APK/AAB files
-and replace the assets of one **Development build — automatic** prerelease at
-`development`. Its release ID is reused and its tag moves only after replacement
-uploads and downloads verify. Asset and checksum filenames identify the source
-version and workflow run. Superseded development assets are removed only after
-all replacements pass verification. Concurrent release runs are queued, never
-cancelled mid-publication. A stale main build retains Actions artifacts but does
-not replace the current development release.
-
-A manual workflow run defaults to `publish=false`: it validates and builds the
-selected main commit or matching stable tag without publishing. PRs and other
-branches only run checks and unsigned builds, without signing credentials.
-Desktop packaging runs in its separate workflow and automatically publishes
-pre-releases (Alpha) for desktop installers and portable bundles on main pushes.
+Every push is checked. Pushes to `main` automatically run the unified
+[`.github/workflows/release.yml`](../../.github/workflows/release.yml) workflow,
+building signed Android APK/AAB files alongside Linux (Beta), Windows (Untested),
+and macOS (Untested) desktop installers, and publishing a new automatic
+**Dev Build** pre-release (`dev-build.<run_number>`, `--prerelease --latest=false`)
+so the pinned numbered **Latest** release (starting with `v0.1.0`) always stays
+at the top of the GitHub Releases page. Numbered releases (`v0.2.0`, etc.) are
+published only when explicitly requested by pushing a matching `vX.Y.Z` tag.
 
 ## Signing migration and secrets
 

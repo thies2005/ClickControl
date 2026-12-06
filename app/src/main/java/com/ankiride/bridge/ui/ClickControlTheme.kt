@@ -1,5 +1,6 @@
 package com.ankiride.bridge.ui
 
+import android.app.Activity
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,17 +10,53 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.ankiride.bridge.core.AppThemeMode
 import com.ankiride.bridge.core.ClickButton
+
+// Carbon HUD high-contrast dark palette (mirrors ClickControl Desktop Trainer HUD)
+val ClickControlCarbonHudColors = darkColorScheme(
+    primary = Color(0xFFFF6B35),
+    onPrimary = Color(0xFF1A0700),
+    primaryContainer = Color(0xFF2A1B14),
+    onPrimaryContainer = Color(0xFFFFDAD0),
+    secondary = Color(0xFF00AEEF),
+    onSecondary = Color(0xFF041C27),
+    secondaryContainer = Color(0xFF16242E),
+    onSecondaryContainer = Color(0xFFCDEEFF),
+    tertiary = Color(0xFF8CC63F),
+    onTertiary = Color(0xFF112203),
+    tertiaryContainer = Color(0xFF1F2A16),
+    onTertiaryContainer = Color(0xFFD9F3B6),
+    background = Color(0xFF0E1013),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF0E1013),
+    onSurface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFF20252E),
+    onSurfaceVariant = Color(0xFF9CA3AF),
+    surfaceContainerLowest = Color(0xFF0B0D10),
+    surfaceContainerLow = Color(0xFF14171C),
+    surfaceContainer = Color(0xFF181C22),
+    surfaceContainerHigh = Color(0xFF20252E),
+    surfaceContainerHighest = Color(0xFF282E39),
+    outline = Color(0xFF4B5563),
+    outlineVariant = Color(0xFF2A303C),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF2B0505),
+    errorContainer = Color(0xFF451212),
+    onErrorContainer = Color(0xFFFFDAD6)
+)
 
 // Expressive Material 3 fallback palettes (used on Android 10-11 or when Dynamic Color is off)
 val ClickControlDarkColors = darkColorScheme(
@@ -89,9 +126,9 @@ val ClickControlLightColors = lightColorScheme(
 val ClickControlExpressiveShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(26.dp),
-    extraLarge = RoundedCornerShape(32.dp)
+    medium = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 val ClickControlExpressiveTypography = Typography(
@@ -164,16 +201,27 @@ fun ClickControlExpressiveTheme(
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (themeMode) {
         AppThemeMode.SYSTEM -> systemDark
-        AppThemeMode.DARK -> true
+        AppThemeMode.DARK, AppThemeMode.CARBON_HUD -> true
         AppThemeMode.LIGHT -> false
     }
     val context = LocalContext.current
     val colorScheme = when {
+        themeMode == AppThemeMode.CARBON_HUD -> ClickControlCarbonHudColors
         dynamicColorEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
         darkTheme -> ClickControlDarkColors
         else -> ClickControlLightColors
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
     }
 
     MaterialTheme(
@@ -317,28 +365,21 @@ fun StatusPill(
 
 @Composable
 fun HardwareButtonBadge(button: ClickButton, sizeDp: Int = 32) {
-    val bgColor = if (button.badgeColorHex == 0xFF0F172A) {
-        MaterialTheme.colorScheme.secondaryContainer
-    } else {
-        Color(button.badgeColorHex)
-    }
-    val fgColor = if (button.badgeColorHex == 0xFF0F172A) {
-        MaterialTheme.colorScheme.onSecondaryContainer
-    } else {
-        Color.White
-    }
+    val bgColor = Color(button.badgeColorHex)
+    val fgColor = Color(button.badgeForegroundHex)
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .background(bgColor),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = button.shortBadge,
             color = fgColor,
-            fontWeight = FontWeight.Bold,
-            fontSize = (sizeDp * 0.44f).sp
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = (sizeDp * 0.46f).sp,
+            maxLines = 1
         )
     }
 }

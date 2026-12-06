@@ -16,10 +16,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,18 +37,23 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ankiride.bridge.anki.AnkiAccessibilityBridge
+import com.ankiride.bridge.anki.AnkiDroidApiRepository
 import com.ankiride.bridge.ble.PodKeepAlivePolicy
 import com.ankiride.bridge.ble.ZwiftBleController
 import com.ankiride.bridge.core.*
@@ -73,7 +82,7 @@ class MainActivity : ComponentActivity() {
         requestBlePermissions()
 
         setContent {
-            val refreshCount by permissionRefreshTrigger.collectAsState()
+            val refreshCount by permissionRefreshTrigger.collectAsStateWithLifecycle()
             ClickControlApp(
                 permissionRefreshCount = refreshCount,
                 onRequestPermissions = { requestBlePermissions() },
@@ -157,22 +166,25 @@ fun ClickControlApp(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val capabilities = remember { PlatformCapabilities.android() }
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val configuration = LocalConfiguration.current
+    val screenWidthDp = configuration.screenWidthDp
+    val compactHeight = configuration.screenHeightDp < 500
     val useNavigationRail = screenWidthDp >= 600
     val isWideScreen = screenWidthDp >= 840
 
-    val isRunning by BridgeForegroundService.isRunningFlow.collectAsState()
-    val bleState by BridgeForegroundService.connectionStateFlow.collectAsState()
-    val a11yConnected by BridgeAccessibilityService.isConnectedFlow.collectAsState()
-    val rightMac by ZwiftBleController.lastRightMac.collectAsState()
-    val leftMac by ZwiftBleController.lastLeftMac.collectAsState()
-    val pressedButtons by ZwiftBleController.pressedButtons.collectAsState()
-    val openBikeClients by BridgeForegroundService.openBikeConnectedClientsFlow.collectAsState()
-    val openBikeServerRunning by BridgeForegroundService.openBikeServerRunningFlow.collectAsState()
-    val openBikeError by BridgeForegroundService.openBikeServerErrorFlow.collectAsState()
-    val lastIssue by DiagnosticLogger.lastIssue.collectAsState()
-    val discovered by ZwiftBleController.discoveredAddresses.collectAsState()
-    val controllerNotice by BridgeForegroundService.controllerNoticeFlow.collectAsState()
+    val isRunning by BridgeForegroundService.isRunningFlow.collectAsStateWithLifecycle()
+    val bleState by BridgeForegroundService.connectionStateFlow.collectAsStateWithLifecycle()
+    val a11yConnected by BridgeAccessibilityService.isConnectedFlow.collectAsStateWithLifecycle()
+    val rightMac by ZwiftBleController.lastRightMac.collectAsStateWithLifecycle()
+    val leftMac by ZwiftBleController.lastLeftMac.collectAsStateWithLifecycle()
+    val podBattery by ZwiftBleController.sharedPodBattery.collectAsStateWithLifecycle()
+    val pressedButtons by ZwiftBleController.pressedButtons.collectAsStateWithLifecycle()
+    val openBikeClients by BridgeForegroundService.openBikeConnectedClientsFlow.collectAsStateWithLifecycle()
+    val openBikeServerRunning by BridgeForegroundService.openBikeServerRunningFlow.collectAsStateWithLifecycle()
+    val openBikeError by BridgeForegroundService.openBikeServerErrorFlow.collectAsStateWithLifecycle()
+    val lastIssue by DiagnosticLogger.lastIssue.collectAsStateWithLifecycle()
+    val discovered by ZwiftBleController.discoveredAddresses.collectAsStateWithLifecycle()
+    val controllerNotice by BridgeForegroundService.controllerNoticeFlow.collectAsStateWithLifecycle()
 
     var config by remember {
         mutableStateOf(
@@ -184,17 +196,15 @@ fun ClickControlApp(
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var pendingControllerButton by remember { mutableStateOf<ClickButton?>(null) }
 
-    var showViewer by rememberSaveable { mutableStateOf(false) }
-    val switchedPreset by BridgeForegroundService.presetSwitch.collectAsState()
+    val switchedPreset by BridgeForegroundService.presetSwitch.collectAsStateWithLifecycle()
     LaunchedEffect(switchedPreset) {
         switchedPreset?.let {
             config = config.copy(activePresetId = it)
             BridgeForegroundService.consumePresetSwitch(it)
         }
     }
-    BackHandler(enabled = showViewer || showDiagnostics || page != 0) {
+    BackHandler(enabled = showDiagnostics || page != 0) {
         when {
-            showViewer -> showViewer = false
             showDiagnostics -> showDiagnostics = false
             else -> page = 0
         }
@@ -255,11 +265,7 @@ fun ClickControlApp(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-            if (showViewer && config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
-                Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-                    NativeAnkiViewer(onClose = { showViewer = false })
-                }
-            } else if (showDiagnostics) {
+            if (showDiagnostics) {
                 DiagnosticsScreen(
                     config = config,
                     discovered = discovered,
@@ -269,9 +275,11 @@ fun ClickControlApp(
             } else {
                 val navItems = listOf(
                     Triple("Control", Icons.Default.Home, 0),
-                    Triple("Controller", Icons.Default.SportsEsports, 1),
-                    Triple("Settings", Icons.Default.Settings, 2)
+                    Triple("Study", Icons.Default.MenuBook, 1),
+                    Triple("Presets", Icons.Default.Tune, 2),
+                    Triple("Settings", Icons.Default.Settings, 3)
                 )
+                val floatingNavClearance = if (useNavigationRail) 12.dp else if (compactHeight) 68.dp else 86.dp
 
                 val pageContent: @Composable (PaddingValues) -> Unit = { innerPadding ->
                     Box(
@@ -280,56 +288,63 @@ fun ClickControlApp(
                             .padding(innerPadding),
                         contentAlignment = Alignment.TopCenter
                     ) {
-                        val maxWidth = if (page == 1 && isWideScreen) 1120.dp else 840.dp
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .widthIn(max = maxWidth)
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(18.dp)
-                        ) {
-                            when (page) {
-                                0 -> HomeTab(
-                                    config = config,
-                                    activePreset = activePreset,
-                                    isRunning = isRunning,
-                                    bleState = bleState,
-                                    rightMac = rightMac,
-                                    leftMac = leftMac,
-                                    pressedButtons = pressedButtons,
-                                    hasMyWhooshBinding = hasMyWhooshBinding,
-                                    openBikeClients = openBikeClients,
-                                    openBikeServerRunning = openBikeServerRunning,
-                                    openBikeError = openBikeError,
-                                    lastIssue = lastIssue,
-                                    controllerNotice = controllerNotice,
-                                    bleGranted = bleGranted,
-                                    batteryExempt = batteryExempt,
-                                    a11yEnabled = a11yEnabled,
-                                    accessibilityRequired = accessibilityRequired,
-                                    onConfigChange = { config = it },
-                                    onToggleService = {
-                                        if (isRunning) BridgeForegroundService.stopService(context)
-                                        else if (!bleGranted) onRequestPermissions()
-                                        else BridgeForegroundService.startService(context, config)
-                                    },
-                                    onOpenDiagnostics = { showDiagnostics = true },
-                                    onOpenSettings = { page = 2 },
-                                    onEditButton = { btn ->
-                                        pendingControllerButton = btn
-                                        page = 1
-                                    },
-                                    onOpenController = { page = 1 },
-                                    onOpenViewer = { showViewer = true },
-                                    onCreatePreset = {
-                                        val preset = PresetStore.createFromTemplate(PresetTemplate.BLANK, capabilities)
-                                        config = config.copy(presets = config.presets + preset, activePresetId = preset.id)
-                                        page = 1
-                                    }
-                                )
+                        when (page) {
+                            0 -> ControlTab(
+                                config = config,
+                                activePreset = activePreset,
+                                isRunning = isRunning,
+                                bleState = bleState,
+                                rightMac = rightMac,
+                                leftMac = leftMac,
+                                podBattery = podBattery,
+                                hasMyWhooshBinding = hasMyWhooshBinding,
+                                openBikeClients = openBikeClients,
+                                openBikeServerRunning = openBikeServerRunning,
+                                openBikeError = openBikeError,
+                                lastIssue = lastIssue,
+                                controllerNotice = controllerNotice,
+                                bleGranted = bleGranted,
+                                batteryExempt = batteryExempt,
+                                a11yEnabled = a11yEnabled,
+                                accessibilityRequired = accessibilityRequired,
+                                bottomClearance = floatingNavClearance,
+                                onConfigChange = { config = it },
+                                onToggleService = {
+                                    if (isRunning) BridgeForegroundService.stopService(context)
+                                    else if (!bleGranted) onRequestPermissions()
+                                    else BridgeForegroundService.startService(context, config)
+                                },
+                                onOpenDiagnostics = { showDiagnostics = true },
+                                onOpenSettings = { page = 3 },
+                                onEditButton = { btn ->
+                                    pendingControllerButton = btn
+                                    page = 2
+                                },
+                                onOpenPresets = { page = 2 },
+                                onCreatePreset = {
+                                    val preset = PresetStore.createFromTemplate(PresetTemplate.BLANK, capabilities)
+                                    config = config.copy(presets = config.presets + preset, activePresetId = preset.id)
+                                    page = 2
+                                }
+                            )
 
-                                1 -> ControllerPresetScreen(
+                            1 -> StudyTab(
+                                config = config,
+                                bottomClearance = floatingNavClearance,
+                                onSwitchToBuiltIn = {
+                                    config = config.copy(ankiDroidDeliveryMode = AnkiDroidDeliveryMode.NATIVE_VIEWER)
+                                }
+                            )
+
+                            2 -> Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = if (isWideScreen) 1120.dp else 840.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                ControllerPresetScreen(
                                     config = config,
                                     bleState = bleState,
                                     pressedButtons = pressedButtons,
@@ -338,8 +353,18 @@ fun ClickControlApp(
                                     onClearInitialSelection = { pendingControllerButton = null },
                                     onConfigChange = { config = it }
                                 )
+                                Spacer(modifier = Modifier.height(floatingNavClearance))
+                            }
 
-                                else -> SettingsTab(
+                            else -> Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = 840.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(18.dp)
+                            ) {
+                                SettingsTab(
                                     config = config,
                                     activeTarget = activeTarget,
                                     a11yEnabled = a11yEnabled,
@@ -358,8 +383,8 @@ fun ClickControlApp(
                                     onOpenBatteryOpt = onOpenBatteryOpt,
                                     onOpenDiagnostics = { showDiagnostics = true }
                                 )
+                                Spacer(modifier = Modifier.height(floatingNavClearance))
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
                         }
                     }
                 }
@@ -388,32 +413,94 @@ fun ClickControlApp(
                         }
                         Scaffold(
                             topBar = {
-                                ClickControlTopBar(page = page, isRunning = isRunning, showPill = false)
+                                if (!compactHeight || page != 1) {
+                                    ClickControlTopBar(page = page, isRunning = isRunning, showPill = false)
+                                }
                             },
                             containerColor = MaterialTheme.colorScheme.background,
                             content = pageContent
                         )
                     }
                 } else {
-                    Scaffold(
-                        topBar = {
-                            ClickControlTopBar(page = page, isRunning = isRunning, showPill = true)
-                        },
-                        bottomBar = {
-                            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainerLow) {
-                                navItems.forEach { (label, icon, idx) ->
-                                    NavigationBarItem(
-                                        selected = page == idx,
-                                        onClick = { page = idx },
-                                        icon = { Icon(icon, contentDescription = label) },
-                                        label = { Text(label) }
-                                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        Scaffold(
+                            topBar = {
+                                if (!compactHeight || page != 1) {
+                                    ClickControlTopBar(page = page, isRunning = isRunning, showPill = false)
                                 }
-                            }
-                        },
-                        containerColor = MaterialTheme.colorScheme.background,
-                        content = pageContent
-                    )
+                            },
+                            containerColor = MaterialTheme.colorScheme.background,
+                            content = pageContent
+                        )
+                        FloatingPillNavBar(
+                            items = navItems,
+                            selectedPage = page,
+                            compact = compactHeight,
+                            onSelect = { page = it },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = if (compactHeight) 6.dp else 10.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingPillNavBar(
+    items: List<Triple<String, ImageVector, Int>>,
+    selectedPage: Int,
+    compact: Boolean,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = if (compact) 4.dp else 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { (label, icon, idx) ->
+                val selected = selectedPage == idx
+                Surface(
+                    onClick = { onSelect(idx) },
+                    shape = CircleShape,
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                ) {
+                    Row(
+                        modifier = Modifier.padding(
+                            horizontal = if (selected) 14.dp else 11.dp,
+                            vertical = if (compact) 7.dp else 9.dp
+                        ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            modifier = Modifier.size(18.dp),
+                            tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (selected || !compact) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -425,16 +512,15 @@ fun ClickControlApp(
 private fun ClickControlTopBar(page: Int, isRunning: Boolean, showPill: Boolean) {
     TopAppBar(
         title = {
-            Column {
-                Text(
-                    text = when (page) {
-                        0 -> "ClickControl"
-                        1 -> "Controller"
-                        else -> "Settings"
-                    },
-                    style = MaterialTheme.typography.headlineSmall
-                )
-            }
+            Text(
+                text = when (page) {
+                    0 -> "ClickControl"
+                    1 -> "Study"
+                    2 -> "Presets"
+                    else -> "Settings"
+                },
+                style = MaterialTheme.typography.headlineSmall
+            )
         },
         actions = {
             if (showPill) {
@@ -454,14 +540,92 @@ private fun ClickControlTopBar(page: Int, isRunning: Boolean, showPill: Boolean)
 }
 
 @Composable
-private fun HomeTab(
+private fun StudyTab(
+    config: AppConfiguration,
+    bottomClearance: androidx.compose.ui.unit.Dp,
+    onSwitchToBuiltIn: () -> Unit
+) {
+    val context = LocalContext.current
+    if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
+        NativeAnkiViewer(
+            onClose = null,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+                .padding(bottom = bottomClearance)
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(bottom = bottomClearance),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = "OFFICIAL ANKIDROID MODE",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = "Study in Official AnkiDroid",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = "Accessibility mode is active (default), preserving Long Y = Undo, Image Occlusion, and audio playback directly inside AnkiDroid. You can also switch to the Built-In Viewer for zero-accessibility study right in this tab.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(
+                            onClick = {
+                                val intent = context.packageManager.getLaunchIntentForPackage(AnkiDroidApiRepository.PACKAGE)
+                                if (intent != null) {
+                                    runCatching { context.startActivity(intent) }
+                                } else {
+                                    Toast.makeText(context, "AnkiDroid is not installed", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            shape = CircleShape
+                        ) {
+                            Text("Open AnkiDroid")
+                        }
+                        FilledTonalButton(
+                            onClick = onSwitchToBuiltIn,
+                            shape = CircleShape
+                        ) {
+                            Text("Use Built-In Viewer")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ControlTab(
     config: AppConfiguration,
     activePreset: MappingPreset?,
     isRunning: Boolean,
     bleState: BleConnectionState,
     rightMac: String?,
     leftMac: String?,
-    pressedButtons: Set<ClickButton>,
+    podBattery: Map<String, Int>,
     hasMyWhooshBinding: Boolean,
     openBikeClients: Int,
     openBikeServerRunning: Boolean,
@@ -472,148 +636,420 @@ private fun HomeTab(
     batteryExempt: Boolean,
     a11yEnabled: Boolean,
     accessibilityRequired: Boolean,
+    bottomClearance: androidx.compose.ui.unit.Dp,
     onConfigChange: (AppConfiguration) -> Unit,
     onToggleService: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenSettings: () -> Unit,
     onEditButton: (ClickButton) -> Unit,
-    onOpenController: () -> Unit,
-    onOpenViewer: () -> Unit,
+    onOpenPresets: () -> Unit,
     onCreatePreset: () -> Unit
 ) {
     val activeAlert = openBikeError ?: lastIssue?.takeIf {
         it.level == LogLevel.ERROR || it.level == LogLevel.WARN
     }?.let { "${it.category.name}: ${it.message}" }
 
-    if (!activeAlert.isNullOrBlank()) {
-        val isError = openBikeError != null || lastIssue?.level == LogLevel.ERROR
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
-        ) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = activeAlert,
-                    color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(onClick = onOpenDiagnostics) { Text("Diagnostics") }
-                    TextButton(onClick = { DiagnosticLogger.dismissLastIssue() }) { Text("Dismiss") }
-                }
-            }
-        }
-    }
-
-    if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
-        Button(onClick = onOpenViewer, modifier = Modifier.fillMaxWidth()) { Text("Open Study Viewer") }
-    }
-
-    ConnectionHeroCard(
-        bleState = bleState,
-        isRunning = isRunning,
-        lastRightMac = rightMac,
-        lastLeftMac = leftMac,
-        showBikeNote = hasMyWhooshBinding || openBikeServerRunning,
-        openBikeConnected = openBikeClients > 0,
-        openBikePort = config.openBikeServerPort,
-        onToggleService = onToggleService
+    val connected = bleState in setOf(
+        BleConnectionState.CONNECTED_RIGHT_ONLY,
+        BleConnectionState.CONNECTED_LEFT_ONLY,
+        BleConnectionState.CONNECTED_BOTH_PODS
     )
-
-    if (controllerNotice != null && isRunning) {
-        ControllerNoticeCard(
-            notice = controllerNotice,
-            onOpenDiagnostics = onOpenDiagnostics,
-            onStopBridge = { if (isRunning) onToggleService() }
-        )
+    val podStatusBase = when (bleState) {
+        BleConnectionState.DISCONNECTED -> if (isRunning) "Searching…" else "Disconnected"
+        BleConnectionState.SCANNING -> "Scanning…"
+        BleConnectionState.CONNECTING, BleConnectionState.HANDSHAKING -> "Connecting…"
+        BleConnectionState.CONNECTED_RIGHT_ONLY -> "Right pod"
+        BleConnectionState.CONNECTED_LEFT_ONLY -> "Left pod"
+        BleConnectionState.CONNECTED_BOTH_PODS -> "Both pods"
+        BleConnectionState.ERROR -> "BLE error"
     }
+    val batteryText = listOfNotNull(
+        rightMac?.let { podBattery[it] }?.let { if (leftMac == null) "$it%" else "R $it%" },
+        leftMac?.let { podBattery[it] }?.let { if (rightMac == null) "$it%" else "L $it%" }
+    ).joinToString(" / ")
+    val statusHeaderLabel = if (batteryText.isNotEmpty()) "$podStatusBase · $batteryText" else podStatusBase
 
-    if (!bleGranted || !batteryExempt || (accessibilityRequired && !a11yEnabled)) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.secondaryContainer
-        ) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 840.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 8.dp,
+            bottom = bottomClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Compact Status Header: ● Right pod · 50%  +  Connect/Connected pill
+        item(key = "status_header") {
             Row(
-                modifier = Modifier.padding(18.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        "Permissions needed",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        connected -> Color(0xFF34D399)
+                                        isRunning -> MaterialTheme.colorScheme.tertiary
+                                        else -> MaterialTheme.colorScheme.outline
+                                    }
+                                )
+                        )
+                        Text(
+                            text = statusHeaderLabel,
+                            fontFamily = if (batteryText.isNotEmpty()) FontFamily.Monospace else FontFamily.Default,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Button(
+                    onClick = onToggleService,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isRunning) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primary,
+                        contentColor = if (isRunning) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimary
                     )
+                ) {
                     Text(
-                        buildList {
-                            if (!bleGranted) add("Bluetooth")
-                            if (!batteryExempt) add("Battery")
-                            if (accessibilityRequired && !a11yEnabled) add("Accessibility")
-                        }.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        text = when {
+                            connected -> "Connected"
+                            isRunning -> "Disconnect"
+                            else -> "Connect"
+                        },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
-                FilledTonalButton(onClick = onOpenSettings) { Text("Review") }
             }
         }
-    }
 
-    ExpressiveSection(title = "Presets") {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val cards = config.presets.map<MappingPreset, MappingPreset?> { it } + listOf(null)
-            cards.chunked(2).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { preset ->
-                        if (preset == null) {
-                            OutlinedCard(onClick = onCreatePreset, modifier = Modifier.weight(1f).heightIn(min = 76.dp)) {
-                                Text("+ Custom Preset", Modifier.padding(12.dp), style = MaterialTheme.typography.titleSmall)
-                            }
-                        } else {
-                            val selected = preset.id == activePreset?.id
-                            OutlinedCard(
-                                onClick = { onConfigChange(config.copy(activePresetId = preset.id)) },
-                                modifier = Modifier.weight(1f).heightIn(min = 76.dp),
-                                colors = CardDefaults.outlinedCardColors(
-                                    containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-                                    else MaterialTheme.colorScheme.surface
-                                )
+        if (!activeAlert.isNullOrBlank()) {
+            item(key = "active_alert") {
+                val isError = openBikeError != null || lastIssue?.level == LogLevel.ERROR
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = if (isError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = activeAlert,
+                            color = if (isError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilledTonalButton(onClick = onOpenDiagnostics, shape = CircleShape) { Text("Diagnostics") }
+                            TextButton(onClick = { DiagnosticLogger.dismissLastIssue() }) { Text("Dismiss") }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (controllerNotice != null && isRunning) {
+            item(key = "controller_notice") {
+                ControllerNoticeCard(
+                    notice = controllerNotice,
+                    onOpenDiagnostics = onOpenDiagnostics,
+                    onStopBridge = { if (isRunning) onToggleService() }
+                )
+            }
+        }
+
+        if (!bleGranted || !batteryExempt || (accessibilityRequired && !a11yEnabled)) {
+            item(key = "permissions_banner") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Permissions needed",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                buildList {
+                                    if (!bleGranted) add("Bluetooth")
+                                    if (!batteryExempt) add("Battery")
+                                    if (accessibilityRequired && !a11yEnabled) add("Accessibility")
+                                }.joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        FilledTonalButton(onClick = onOpenSettings, shape = CircleShape) { Text("Review") }
+                    }
+                }
+            }
+        }
+
+        // Option 4 LIVE PROFILE Hero Card (28.dp rounded container)
+        if (activePreset != null) {
+            item(key = "live_profile_hero") {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(preset.name, style = MaterialTheme.typography.titleSmall)
-                                    PresetStore.targetLabel(preset, config, PlatformKind.ANDROID).takeIf(String::isNotBlank)?.let {
-                                        Text(it, style = MaterialTheme.typography.labelSmall)
+                                Text(
+                                    text = "LIVE PROFILE",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 1.1.sp
+                                )
+                                Text(
+                                    text = activePreset.name,
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            TextButton(
+                                onClick = onOpenPresets,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("Edit", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // OpenBikeControl LAN pill when active preset uses cycling
+                        if (hasMyWhooshBinding || openBikeServerRunning) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (openBikeClients > 0) Color(0xFF34D399) else MaterialTheme.colorScheme.outline)
+                                    )
+                                    Text(
+                                        text = "${OpenBikeProtocol.SERVICE_NAME_ANDROID} · :${config.openBikeServerPort}",
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
+                        // 2x2 Grid of colored Y / B / Z / A chips (+ optional '+' and Left pod if Two-Controller Mode)
+                        val legendButtons = buildList {
+                            addAll(listOf(ClickButton.Y, ClickButton.B, ClickButton.Z, ClickButton.A))
+                            val plusBound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK), config, PlatformKind.ANDROID) != null
+                            if (plusBound) add(ClickButton.SHIFT_UP_RIGHT)
+                            if (config.podAssignment == PodAssignment.BOTH_CONTROLLERS) {
+                                listOf(ClickButton.UP, ClickButton.DOWN, ClickButton.LEFT, ClickButton.RIGHT, ClickButton.SHIFT_DOWN_LEFT).forEach { btn ->
+                                    if (PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.SINGLE_CLICK), config, PlatformKind.ANDROID) != null) {
+                                        add(btn)
                                     }
                                 }
                             }
                         }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            legendButtons.chunked(2).forEach { rowButtons ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowButtons.forEach { button ->
+                                        val pressLabel = PresetStore.shortActionLabel(
+                                            activePreset,
+                                            PresetBindingKey(button, PressType.SINGLE_CLICK),
+                                            config,
+                                            PlatformKind.ANDROID
+                                        )
+                                        val holdLabel = PresetStore.shortActionLabel(
+                                            activePreset,
+                                            PresetBindingKey(button, PressType.LONG_PRESS),
+                                            config,
+                                            PlatformKind.ANDROID
+                                        )
+                                        Surface(
+                                            onClick = { onEditButton(button) },
+                                            shape = RoundedCornerShape(16.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                HardwareButtonBadge(button, sizeDp = 32)
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = pressLabel ?: "—",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = if (holdLabel != null) "HOLD: $holdLabel" else "SINGLE",
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontSize = 10.sp,
+                                                        color = if (holdLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (rowButtons.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
-                    if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
-            FilledTonalButton(onClick = onOpenController) { Text("Customize buttons") }
         }
-    }
 
-    // Interactive controller preview right on Home
-    if (activePreset != null) {
-        val showLeftOnHome = config.podAssignment == PodAssignment.BOTH_CONTROLLERS
-        VisualControllerPod(
-            preset = activePreset.copy(bindings = activePreset.bindings.mapValues { (key, _) ->
-                PresetStore.effectiveAction(activePreset, key, config)
-            }),
-            showLeftArrowPod = showLeftOnHome,
-            selectedButton = null,
-            pressedButtons = pressedButtons,
-            onButtonTap = onEditButton
-        )
+        // Section label for preset list
+        item(key = "profiles_heading") {
+            Text(
+                text = "PROFILES",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp,
+                modifier = Modifier.padding(start = 6.dp, top = 2.dp)
+            )
+        }
+
+        // Vertical list of 22.dp rounded preset cards with stable keys
+        items(items = config.presets, key = { it.id }) { preset ->
+            val selected = preset.id == activePreset?.id
+            val capabilityBadge = PresetStore.androidCapabilityBadge(preset, config)
+            val summaryLine = PresetStore.presetSummaryLine(preset, config, PlatformKind.ANDROID)
+            Surface(
+                onClick = { onConfigChange(config.copy(activePresetId = preset.id)) },
+                shape = RoundedCornerShape(22.dp),
+                color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = if (selected) 1.5.dp else 1.dp,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = preset.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = summaryLine,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = if (selected) MaterialTheme.colorScheme.surface.copy(alpha = 0.3f) else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = capabilityBadge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    if (selected) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Active",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+
+        // Add Custom Profile button
+        item(key = "new_custom_profile") {
+            OutlinedButton(
+                onClick = onCreatePreset,
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+            ) {
+                Text("+ New Custom Profile", fontWeight = FontWeight.SemiBold)
+            }
+        }
     }
 }
 
@@ -804,7 +1240,7 @@ private fun SettingsTab(
         a11yRequired = accessibilityRequired
     )
 
-    // Appearance (Material 3 Expressive + Dynamic Color)
+    // Appearance (Material 3 Expressive + Dynamic Color + Carbon HUD)
     ExpressiveSection(title = "Appearance") {
         Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Theme", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
@@ -814,12 +1250,19 @@ private fun SettingsTab(
                         selected = config.themeMode == mode,
                         onClick = { onConfigChange(config.copy(themeMode = mode)) },
                         shape = SegmentedButtonDefaults.itemShape(index = idx, count = AppThemeMode.entries.size),
-                        label = { Text(mode.displayName) }
+                        label = {
+                            Text(
+                                text = if (mode == AppThemeMode.CARBON_HUD) "Carbon" else mode.displayName,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && config.themeMode != AppThemeMode.CARBON_HUD) {
             HorizontalDivider(modifier = Modifier.padding(horizontal = 18.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             ExpressiveSwitchRow(
                 title = "Dynamic color (Material You)",
@@ -860,7 +1303,20 @@ private fun SettingsTab(
                 onConfigChange(config.copy(podAssignment = if (enabled) PodAssignment.BOTH_CONTROLLERS else PodAssignment.RIGHT_CONTROLLER_ONLY))
             }
         )
-        Text(controllerUnlockNote, Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        ) {
+            Text(
+                text = controllerUnlockNote,
+                modifier = Modifier.padding(12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
         ExpressiveSwitchRow(
             title = "Any Single Controller",
             subtitle = "Advanced fallback for Click v1 or a pinned controller",
@@ -873,19 +1329,28 @@ private fun SettingsTab(
 
     ExpressiveSection(title = "Right Pod Keep-Alive") {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val intervals = listOf(55 to "55s Default", 45 to "45s", 0 to "Off")
+            val intervals = listOf(55 to "55s (Default)", 45 to "45s", 0 to "Off (Sleep)")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 intervals.forEachIndexed { index, (seconds, label) ->
                     SegmentedButton(
                         selected = config.rightPodIdleRebootSec == seconds,
                         onClick = { onConfigChange(config.copy(rightPodIdleRebootSec = seconds)) },
                         shape = SegmentedButtonDefaults.itemShape(index, intervals.size),
-                        label = { Text(label) }
+                        label = {
+                            Text(
+                                text = label,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }
-            Text("A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it.",
-                style = MaterialTheme.typography.bodySmall)
+            Text(
+                "A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
     }
 
@@ -1171,7 +1636,7 @@ private fun DiagnosticsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val logs by DiagnosticLogger.logs.collectAsState()
+    val logs by DiagnosticLogger.logs.collectAsStateWithLifecycle()
     var selectedCategory by remember { mutableStateOf<LogCategory?>(null) }
     val filteredLogs = remember(logs, selectedCategory) {
         if (selectedCategory == null) logs else logs.filter { it.category == selectedCategory }

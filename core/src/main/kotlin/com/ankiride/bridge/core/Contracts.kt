@@ -46,27 +46,28 @@ enum class ClickButton(
     val badgeColorHex: Long,
     val isRightPod: Boolean,
     val isPrimaryConfigurable: Boolean = true,
-    val subBadgeGlyph: String = ""
+    val subBadgeGlyph: String = "",
+    val badgeForegroundHex: Long = 0xFFF4F4F5
 ) {
-    Y(0x0040, "Right 'Y' (Top · Cyan)", "Y", 0xFF00AEEF, true, true, "≡"),
-    Z(0x0080, "Right 'Z' (Left · Orange)", "Z", 0xFFFF6B35, true, true, "⏸"),
-    A(0x0010, "Right 'A' (Right · Green)", "A", 0xFF8CC63F, true, true, "★"),
-    B(0x0020, "Right 'B' (Bottom · Pink)", "B", 0xFFFF3385, true, true, "←"),
-    SHIFT_UP_RIGHT(0x1000, "Right Bottom '+' (Shift Up)", "+", 0xFF0F172A, true, true, "⚙+"),
-    SHIFT_DOWN_LEFT(0x0200, "Left Bottom '–' (Shift Down)", "–", 0xFF0F172A, false, true, "⚙-"),
-    UP(0x0002, "Left D-Pad ^ (Up)", "^", 0xFF0F172A, false, true, "↑"),
-    LEFT(0x0001, "Left D-Pad < (Left)", "<", 0xFF0F172A, false, true, "«"),
-    RIGHT(0x0004, "Left D-Pad > (Right)", ">", 0xFF0F172A, false, true, "»"),
-    DOWN(0x0008, "Left D-Pad v (Down)", "v", 0xFF0F172A, false, true, "↓"),
+    Y(0x0040, "Right 'Y' (Top · Cyan)", "Y", 0xFF00AEEF, true, true, "≡", 0xFF041C27),
+    Z(0x0080, "Right 'Z' (Left · Orange)", "Z", 0xFFFF6B35, true, true, "⏸", 0xFF240B02),
+    A(0x0010, "Right 'A' (Right · Green)", "A", 0xFF8CC63F, true, true, "★", 0xFF112203),
+    B(0x0020, "Right 'B' (Bottom · Pink)", "B", 0xFFFF3385, true, true, "←", 0xFF2B0314),
+    SHIFT_UP_RIGHT(0x1000, "Right Bottom '+' (Shift Up)", "+", 0xFF3B404D, true, true, "⚙+", 0xFFF4F4F5),
+    SHIFT_DOWN_LEFT(0x0200, "Left Bottom '–' (Shift Down)", "–", 0xFF3B404D, false, true, "⚙-", 0xFFF4F4F5),
+    UP(0x0002, "Left D-Pad ^ (Up)", "^", 0xFF3B404D, false, true, "↑", 0xFFF4F4F5),
+    LEFT(0x0001, "Left D-Pad < (Left)", "<", 0xFF3B404D, false, true, "«", 0xFFF4F4F5),
+    RIGHT(0x0004, "Left D-Pad > (Right)", ">", 0xFF3B404D, false, true, "»", 0xFFF4F4F5),
+    DOWN(0x0008, "Left D-Pad v (Down)", "v", 0xFF3B404D, false, true, "↓", 0xFFF4F4F5),
     // Secondary bit aliases for hardware firmware variants
-    SHIFT_UP_LEFT(0x0100, "Left Shift Up (Bit 8)", "+L", 0xFF0F172A, false, false, "+"),
-    SHIFT_DOWN_LEFT_ALT(0x0400, "Left '–' Button (Bit 10)", "–", 0xFF0F172A, false, false, "-"),
-    POWERUP_LEFT(0x0800, "Left PowerUp (Bit 11)", "P", 0xFF0F172A, false, false, "P"),
-    SHIFT_UP_RIGHT_ALT(0x2000, "Right '+' Button (Bit 13)", "+", 0xFF0F172A, true, false, "+"),
-    SHIFT_DOWN_RIGHT(0x4000, "Right Aux Shift (Bit 14)", "–R", 0xFF0F172A, true, false, "-"),
-    POWERUP_RIGHT(0x8000, "Right PowerUp (Bit 15)", "P", 0xFF0F172A, true, false, "P"),
-    ONOFF_LEFT(0x10000, "Left On/Off (Bit 16)", "O", 0xFF0F172A, false, false, "O"),
-    ONOFF_RIGHT(0x20000, "Right On/Off (Bit 17)", "O", 0xFF0F172A, true, false, "O");
+    SHIFT_UP_LEFT(0x0100, "Left Shift Up (Bit 8)", "+L", 0xFF3B404D, false, false, "+", 0xFFF4F4F5),
+    SHIFT_DOWN_LEFT_ALT(0x0400, "Left '–' Button (Bit 10)", "–", 0xFF3B404D, false, false, "-", 0xFFF4F4F5),
+    POWERUP_LEFT(0x0800, "Left PowerUp (Bit 11)", "P", 0xFF3B404D, false, false, "P", 0xFFF4F4F5),
+    SHIFT_UP_RIGHT_ALT(0x2000, "Right '+' Button (Bit 13)", "+", 0xFF3B404D, true, false, "+", 0xFFF4F4F5),
+    SHIFT_DOWN_RIGHT(0x4000, "Right Aux Shift (Bit 14)", "–R", 0xFF3B404D, true, false, "-", 0xFFF4F4F5),
+    POWERUP_RIGHT(0x8000, "Right PowerUp (Bit 15)", "P", 0xFF3B404D, true, false, "P", 0xFFF4F4F5),
+    ONOFF_LEFT(0x10000, "Left On/Off (Bit 16)", "O", 0xFF3B404D, false, false, "O", 0xFFF4F4F5),
+    ONOFF_RIGHT(0x20000, "Right On/Off (Bit 17)", "O", 0xFF3B404D, true, false, "O", 0xFFF4F4F5);
 
     val canonicalButton: ClickButton
         get() = when (this) {
@@ -123,7 +124,8 @@ data class ButtonHoldEvent(
 enum class AppThemeMode(val displayName: String) {
     SYSTEM("System"),
     LIGHT("Light"),
-    DARK("Dark")
+    DARK("Dark"),
+    CARBON_HUD("Carbon HUD")
 }
 
 enum class AnkiAction(val displayName: String) {

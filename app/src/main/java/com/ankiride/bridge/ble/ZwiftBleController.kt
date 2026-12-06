@@ -62,6 +62,9 @@ class ZwiftBleController(
 
         private val _pressedButtons = MutableStateFlow<Set<ClickButton>>(emptySet())
         val pressedButtons: StateFlow<Set<ClickButton>> = _pressedButtons.asStateFlow()
+
+        private val _sharedPodBattery = MutableStateFlow<Map<String, Int>>(emptyMap())
+        val sharedPodBattery: StateFlow<Map<String, Int>> = _sharedPodBattery.asStateFlow()
     }
 
     private val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -492,6 +495,7 @@ class ZwiftBleController(
 
     private fun reportBattery(address: String, percent: Int, fromNotification: Boolean) {
         _podBattery.update { it + (address to percent) }
+        _sharedPodBattery.value = _podBattery.value
         DiagnosticLogger.info(LogCategory.BLE, "Battery $percent% reported by $address (${if (fromNotification) "notification" else "battery read"})")
         _batteryEvents.tryEmit(PodBatteryEvent(address, percent, fromNotification))
     }
@@ -666,7 +670,10 @@ class ZwiftBleController(
                         delay(4_000L)
                         synchronized(gattLock) {
                             if (refreshingPods.remove(address, coroutineContext[Job])) {
-                                if (!connectedPods.containsKey(address)) _podBattery.update { it - address }
+                                if (!connectedPods.containsKey(address)) {
+                                    _podBattery.update { it - address }
+                                    _sharedPodBattery.value = _podBattery.value
+                                }
                                 updateConnectionState()
                             }
                         }
@@ -801,7 +808,10 @@ class ZwiftBleController(
         rightPodIdleWatchdogs.remove(address)?.cancel()
         connectedPods.remove(address)
         podActiveMasks.remove(address)
-        if (!refreshingPods.containsKey(address)) _podBattery.update { it - address }
+        if (!refreshingPods.containsKey(address)) {
+            _podBattery.update { it - address }
+            _sharedPodBattery.value = _podBattery.value
+        }
         pendingCccdWrites.remove(address)
         subscribedNotifyChars.remove(address)
         rideOnRetried.remove(address)
@@ -865,6 +875,7 @@ class ZwiftBleController(
         reconnectGates.clear()
         podTypes.clear()
         _podBattery.value = emptyMap()
+        _sharedPodBattery.value = emptyMap()
         _pressedButtons.value = emptySet()
         gestureEngine.reset()
         _connectionState.value = BleConnectionState.DISCONNECTED

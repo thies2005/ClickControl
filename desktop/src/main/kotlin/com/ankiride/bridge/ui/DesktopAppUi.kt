@@ -20,7 +20,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -67,6 +72,7 @@ internal object ControllerNames {
     const val ARROWS = "4-Arrow controller"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DesktopAppUi(
     config: AppConfiguration,
@@ -281,7 +287,7 @@ fun DesktopAppUi(
                                 BleConnectionState.CONNECTED_LEFT_ONLY,
                                 BleConnectionState.CONNECTED_BOTH_PODS
                             )
-                            val controllerStatus = when (bleState) {
+                            val controllerStatusBase = when (bleState) {
                                 BleConnectionState.DISCONNECTED -> "Disconnected"
                                 BleConnectionState.SCANNING -> "Searching for Zwift Click…"
                                 BleConnectionState.CONNECTING, BleConnectionState.HANDSHAKING -> "Connecting…"
@@ -290,28 +296,56 @@ fun DesktopAppUi(
                                 BleConnectionState.CONNECTED_BOTH_PODS -> "Both controllers"
                                 BleConnectionState.ERROR -> "Controller error"
                             }
+                            val batterySuffix = listOfNotNull(
+                                podBattery[connectedRightMac]?.let { if (connectedLeftMac == null) "$it%" else "R $it%" },
+                                podBattery[connectedLeftMac]?.let { if (connectedRightMac == null) "$it%" else "L $it%" }
+                            ).joinToString(" / ")
+                            val controllerPillText = if (batterySuffix.isNotEmpty()) {
+                                "$controllerStatusBase · $batterySuffix"
+                            } else {
+                                controllerStatusBase
+                            }
+
+                            // Compact Single-Row Connection Header
                             Row(
-                                Modifier.fillMaxWidth(),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        StatusPill(controllerStatus, if (connected) UbuntuColors.Success else UbuntuColors.TextSecondary)
-                                        val battery = listOfNotNull(
-                                            podBattery[connectedRightMac]?.let { if (connectedLeftMac == null) "$it%" else "Right $it%" },
-                                            podBattery[connectedLeftMac]?.let { if (connectedRightMac == null) "$it%" else "Left $it%" }
-                                        ).joinToString(" · ")
-                                        if (battery.isNotEmpty()) Text(battery, style = MaterialTheme.typography.labelMedium)
-                                    }
+                                FlowRow(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    StatusPill(
+                                        text = controllerPillText,
+                                        dotColor = if (connected) UbuntuColors.Success else UbuntuColors.TextSecondary,
+                                        monospace = batterySuffix.isNotEmpty()
+                                    )
                                     if (hasBikeActions) {
                                         StatusPill(
-                                            if (openBikeServerRunning) "$openBikeServiceName · $openBikeEndpoint" else "OpenBikeControl · offline",
-                                            if (hasMyWhooshClient) UbuntuColors.Success else UbuntuColors.TextSecondary
+                                            text = if (openBikeServerRunning) "$openBikeServiceName · $openBikeEndpoint" else "OpenBikeControl · offline",
+                                            dotColor = if (hasMyWhooshClient) UbuntuColors.Success else if (openBikeServerRunning) UbuntuColors.Warning else UbuntuColors.TextSecondary,
+                                            monospace = true
                                         )
                                     }
                                 }
-                                Button(onClick = onToggleBridge) { Text(if (isBridgeRunning) "Disconnect" else "Connect") }
+                                Button(
+                                    onClick = onToggleBridge,
+                                    shape = CircleShape,
+                                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isBridgeRunning) UbuntuColors.ElevatedSurface else UbuntuColors.YaruOrange,
+                                        contentColor = if (isBridgeRunning) UbuntuColors.TextPrimary else Color(0xFF1A0700)
+                                    )
+                                ) {
+                                    Text(
+                                        text = if (isBridgeRunning) "Disconnect" else "Connect",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
 
                             val activeErrorBanner = openBikeError
@@ -354,21 +388,202 @@ fun DesktopAppUi(
                                 }
                             }
 
+                            // Option 4 Trainer HUD: Top LIVE PROFILE Hero Card
+                            if (activePreset != null) {
+                                val targetSummary = PresetStore.targetLabel(activePreset, config, PlatformKind.DESKTOP)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(UbuntuColors.HeroGradientStart, UbuntuColors.HeroGradientEnd)
+                                            )
+                                        )
+                                        .border(1.5.dp, UbuntuColors.YaruOrange, RoundedCornerShape(16.dp))
+                                        .padding(20.dp)
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "LIVE PROFILE",
+                                                    color = UbuntuColors.YaruOrange,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    letterSpacing = 1.2.sp
+                                                )
+                                                Text(
+                                                    text = activePreset.name,
+                                                    color = UbuntuColors.TextPrimary,
+                                                    fontSize = 24.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            if (targetSummary.isNotBlank()) {
+                                                StatusPill(
+                                                    text = targetSummary,
+                                                    dotColor = UbuntuColors.YaruOrange,
+                                                    containerColor = UbuntuColors.PillSurface,
+                                                    textColor = UbuntuColors.TextPrimary,
+                                                    monospace = true
+                                                )
+                                            }
+                                        }
+
+                                        // 4-column (2x2 on narrow widths) button legend
+                                        val primaryButtons = listOf(ClickButton.Y, ClickButton.B, ClickButton.Z, ClickButton.A)
+                                        val legendButtons = buildList {
+                                            addAll(primaryButtons)
+                                            val plusBound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK), config, PlatformKind.DESKTOP) != null ||
+                                                PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS), config, PlatformKind.DESKTOP) != null
+                                            if (plusBound) add(ClickButton.SHIFT_UP_RIGHT)
+                                            if (config.podAssignment == PodAssignment.BOTH_CONTROLLERS) {
+                                                listOf(ClickButton.UP, ClickButton.DOWN, ClickButton.LEFT, ClickButton.RIGHT, ClickButton.SHIFT_DOWN_LEFT).forEach { btn ->
+                                                    val bound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.SINGLE_CLICK), config, PlatformKind.DESKTOP) != null ||
+                                                        PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.LONG_PRESS), config, PlatformKind.DESKTOP) != null
+                                                    if (bound) add(btn)
+                                                }
+                                            }
+                                        }
+                                        val columns = if (wide) 4 else 2
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            legendButtons.chunked(columns).forEach { rowButtons ->
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    rowButtons.forEach { button ->
+                                                        val pressLabel = PresetStore.shortActionLabel(
+                                                            activePreset,
+                                                            PresetBindingKey(button, PressType.SINGLE_CLICK),
+                                                            config,
+                                                            PlatformKind.DESKTOP
+                                                        )
+                                                        val holdLabel = PresetStore.shortActionLabel(
+                                                            activePreset,
+                                                            PresetBindingKey(button, PressType.LONG_PRESS),
+                                                            config,
+                                                            PlatformKind.DESKTOP
+                                                        )
+                                                        DesktopHudButtonTile(
+                                                            button = button,
+                                                            pressLabel = pressLabel ?: "—",
+                                                            holdLabel = holdLabel,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                    repeat(columns - rowButtons.size) {
+                                                        Spacer(Modifier.weight(1f))
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "LAST ACTION: ${lastRoutedActionLabel.uppercase()}",
+                                                color = UbuntuColors.TextSecondary,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 11.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            if (hasAnkiActions || hasBikeActions) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (hasAnkiActions) {
+                                                        val isWebAnki = capabilities.normalizeAnkiTarget(activePreset.ankiTarget) == AnkiTarget.ANKIWEB
+                                                        OutlinedButton(
+                                                            onClick = {
+                                                                if (!isWebAnki) {
+                                                                    onTestAnkiAction(AnkiAction.FLIP_CARD)
+                                                                } else if (ankiTestCountdown > 0) {
+                                                                    ankiTestJob?.cancel()
+                                                                    ankiTestCountdown = 0
+                                                                } else {
+                                                                    ankiTestJob = testScope.launch {
+                                                                        try {
+                                                                            for (i in 3 downTo 1) {
+                                                                                ankiTestCountdown = i
+                                                                                delay(1000)
+                                                                            }
+                                                                            onTestAnkiAction(AnkiAction.FLIP_CARD)
+                                                                        } finally {
+                                                                            ankiTestCountdown = 0
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            shape = CircleShape,
+                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                            modifier = Modifier.height(34.dp)
+                                                        ) {
+                                                            Text(
+                                                                when {
+                                                                    ankiTestCountdown > 0 -> "Focus browser ($ankiTestCountdown)…"
+                                                                    isWebAnki -> "Test Anki in 3s"
+                                                                    else -> "Test Anki"
+                                                                },
+                                                                fontSize = 12.sp
+                                                            )
+                                                        }
+                                                    }
+                                                    if (hasBikeActions) {
+                                                        OutlinedButton(
+                                                            onClick = { onTestMyWhooshAction(MyWhooshAction.SHIFT_UP) },
+                                                            shape = CircleShape,
+                                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                                            modifier = Modifier.height(34.dp)
+                                                        ) {
+                                                            Text("Test shift", fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 2-Column Compact Preset Switcher
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    text = "PROFILES",
+                                    color = UbuntuColors.TextSecondary,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 1.sp
+                                )
                                 val cards = config.presets.map<MappingPreset, MappingPreset?> { it } + listOf(null)
                                 cards.chunked(2).forEach { row ->
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         row.forEach { preset ->
                                             if (preset == null) {
-                                                OutlinedCard(
+                                                DesktopNewProfileCard(
                                                     onClick = {
                                                         val custom = PresetStore.createFromTemplate(PresetTemplate.BLANK, capabilities)
                                                         onConfigChange(config.copy(presets = config.presets + custom))
                                                         editingPresetId = custom.id
                                                         navigate(DesktopPage.PRESETS)
                                                     },
-                                                    modifier = Modifier.weight(1f).heightIn(min = 132.dp)
-                                                ) { Text("+ Custom Preset", Modifier.padding(14.dp)) }
+                                                    modifier = Modifier.weight(1f)
+                                                )
                                             } else {
                                                 DesktopPresetCard(
                                                     preset = preset,
@@ -387,149 +602,116 @@ fun DesktopAppUi(
                                     }
                                 }
                             }
-                            if (hasAnkiActions || hasBikeActions) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (hasAnkiActions) {
-                                        val isWebAnki = capabilities.normalizeAnkiTarget(activePreset?.ankiTarget ?: AnkiTarget.ANKICONNECT) == AnkiTarget.ANKIWEB
-                                        OutlinedButton(
-                                            onClick = {
-                                                if (!isWebAnki) {
-                                                    onTestAnkiAction(AnkiAction.FLIP_CARD)
-                                                } else if (ankiTestCountdown > 0) {
-                                                    ankiTestJob?.cancel()
-                                                    ankiTestCountdown = 0
-                                                } else {
-                                                    ankiTestJob = testScope.launch {
-                                                        try {
-                                                            for (i in 3 downTo 1) {
-                                                                ankiTestCountdown = i
-                                                                delay(1000)
-                                                            }
-                                                            onTestAnkiAction(AnkiAction.FLIP_CARD)
-                                                        } finally {
-                                                            ankiTestCountdown = 0
-                                                        }
-                                                    }
-                                                }
-                                            },
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text(
-                                                when {
-                                                    ankiTestCountdown > 0 -> "Focus browser ($ankiTestCountdown)…"
-                                                    isWebAnki -> "Test Anki in 3s"
-                                                    else -> "Test Anki"
-                                                }
-                                            )
-                                        }
-                                    }
-                                    if (hasBikeActions) {
-                                        OutlinedButton(
-                                            onClick = { onTestMyWhooshAction(MyWhooshAction.SHIFT_UP) },
-                                            shape = RoundedCornerShape(8.dp)
-                                        ) {
-                                            Text("Test shift")
-                                        }
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    "Current Button Map · $lastRoutedActionLabel",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                TextButton(onClick = { showMappings = !showMappings }) {
-                                    Text(if (showMappings) "Hide" else "Show")
-                                }
-                            }
-                            if (showMappings) {
-                                MappingOverview(config)
-                            }
                         }
 
                         DesktopPage.PRESETS -> {
-                            PresetEditor(
-                                config = config,
-                                onChange = onConfigChange,
-                                editingPresetId = editingPresetId,
-                                onEditPreset = { editingPresetId = it },
-                                onDirtyChanged = { presetDirty = it }
-                            )
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                Column(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
+                                    PresetEditor(
+                                        config = config,
+                                        onChange = onConfigChange,
+                                        editingPresetId = editingPresetId,
+                                        onEditPreset = { editingPresetId = it },
+                                        onDirtyChanged = { presetDirty = it }
+                                    )
+                                }
+                            }
                         }
 
                         DesktopPage.SETTINGS -> {
-                            AdwPreferencesGroup(
-                                title = "Controller Mode",
-                                description = "The Right lettered controller works without Zwift. The Left arrow controller needs a Zwift unlock roughly every 24 hours or automatic refreshes about once a minute, with a brief 1–2 second pause on the left."
-                            ) {
-                                AdwSwitchRow(
-                                    title = "Two-Controller Mode",
-                                    subtitle = "Right lettered and Left arrow controllers",
-                                    checked = config.podAssignment == PodAssignment.BOTH_CONTROLLERS,
-                                    onCheckedChange = { enabled ->
-                                        onConfigChange(config.copy(podAssignment = if (enabled) PodAssignment.BOTH_CONTROLLERS else PodAssignment.RIGHT_CONTROLLER_ONLY))
-                                    }
-                                )
-                            }
-
-                            AdwPreferencesGroup(
-                                title = "Right Pod Keep-Alive",
-                                description = "A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it."
-                            ) {
-                                val intervals = listOf(55 to "55s (Default)", 45 to "45s (Conservative)", 0 to "Off (Allow Sleep)")
-                                SingleChoiceSegmentedButtonRow(Modifier.padding(12.dp)) {
-                                    intervals.forEachIndexed { index, (seconds, label) ->
-                                        SegmentedButton(
-                                            selected = config.rightPodIdleRebootSec == seconds,
-                                            onClick = { onConfigChange(config.copy(rightPodIdleRebootSec = seconds)) },
-                                            shape = SegmentedButtonDefaults.itemShape(index, intervals.size),
-                                            label = { Text(label) }
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                Column(
+                                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
+                                ) {
+                                    AdwPreferencesGroup(title = "Controller Mode") {
+                                        AdwSwitchRow(
+                                            title = "Two-Controller Mode",
+                                            subtitle = "Enable both the Right lettered and Left 4-Arrow controllers",
+                                            checked = config.podAssignment == PodAssignment.BOTH_CONTROLLERS,
+                                            onCheckedChange = { enabled ->
+                                                onConfigChange(config.copy(podAssignment = if (enabled) PodAssignment.BOTH_CONTROLLERS else PodAssignment.RIGHT_CONTROLLER_ONLY))
+                                            }
                                         )
-                                    }
-                                }
-                            }
-
-                            AdwPreferencesGroup(
-                                title = "Anki Desktop (AnkiConnect)",
-                                description = "Used by presets whose destination is Desktop Anki. For browser AnkiWeb, choose AnkiWeb on the preset itself."
-                            ) {
-                                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                        OutlinedTextField(
-                                            value = config.ubuntuAnkiConnectHost,
-                                            onValueChange = { onConfigChange(config.copy(ubuntuAnkiConnectHost = it)) },
-                                            label = { Text("Host") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(2f)
-                                        )
-                                        OutlinedTextField(
-                                            value = portText,
-                                            onValueChange = { raw ->
-                                                portText = raw.filter(Char::isDigit)
-                                                portText.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port ->
-                                                    onConfigChange(config.copy(ubuntuAnkiConnectPort = port))
-                                                }
-                                            },
-                                            label = { Text("Port") },
-                                            isError = portText.toIntOrNull() !in 1..65535,
-                                            supportingText = { if (portText.toIntOrNull() !in 1..65535) Text("1–65535") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        OutlinedButton(onClick = { onTestAnkiAction(AnkiAction.FLIP_CARD) }) {
-                                            Text("Test AnkiConnect")
+                                        Surface(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = UbuntuColors.InfoTint,
+                                            border = BorderStroke(1.dp, UbuntuColors.InfoBorder)
+                                        ) {
+                                            Text(
+                                                text = "The Right lettered controller works without Zwift. The Left arrow controller needs a Zwift unlock roughly every 24 hours or automatic refreshes about once a minute, with a brief 1–2 second pause on the left.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = UbuntuColors.TextSecondary,
+                                                modifier = Modifier.padding(12.dp)
+                                            )
                                         }
                                     }
-                                }
-                            }
+
+                                    AdwPreferencesGroup(
+                                        title = "Right Pod Keep-Alive",
+                                        description = "A button press resets the timer. Off lets the pod sleep to save battery. Press any button to wake it."
+                                    ) {
+                                        val intervals = listOf(55 to "55s (Default)", 45 to "45s", 0 to "Off (Sleep)")
+                                        val selectedIdx = intervals.indexOfFirst { it.first == config.rightPodIdleRebootSec }.coerceAtLeast(0)
+                                        Box(Modifier.fillMaxWidth().padding(14.dp)) {
+                                            CarbonSegmentedControl(
+                                                options = intervals.map { it.second },
+                                                selectedIndex = selectedIdx,
+                                                onSelect = { idx ->
+                                                    onConfigChange(config.copy(rightPodIdleRebootSec = intervals[idx].first))
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                                monospace = true
+                                            )
+                                        }
+                                    }
+
+                                    AdwPreferencesGroup(
+                                        title = "Anki Desktop (AnkiConnect)",
+                                        description = "Used by presets whose destination is Desktop Anki. For browser AnkiWeb, choose AnkiWeb on the preset itself."
+                                    ) {
+                                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                verticalAlignment = Alignment.Top,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = config.ubuntuAnkiConnectHost,
+                                                    onValueChange = { onConfigChange(config.copy(ubuntuAnkiConnectHost = it)) },
+                                                    label = { Text("Host") },
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(2f)
+                                                )
+                                                OutlinedTextField(
+                                                    value = portText,
+                                                    onValueChange = { raw ->
+                                                        portText = raw.filter(Char::isDigit)
+                                                        portText.toIntOrNull()?.takeIf { it in 1..65535 }?.let { port ->
+                                                            onConfigChange(config.copy(ubuntuAnkiConnectPort = port))
+                                                        }
+                                                    },
+                                                    label = { Text("Port") },
+                                                    isError = portText.toIntOrNull() !in 1..65535,
+                                                    supportingText = if (portText.toIntOrNull() !in 1..65535) {
+                                                        { Text("1–65535") }
+                                                    } else null,
+                                                    singleLine = true,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                OutlinedButton(
+                                                    onClick = { onTestAnkiAction(AnkiAction.FLIP_CARD) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.padding(top = 8.dp).height(56.dp)
+                                                ) {
+                                                    Text("Test", maxLines = 1, softWrap = false)
+                                                }
+                                            }
+                                        }
+                                    }
 
                             AdwPreferencesGroup(title = "Startup, Tray & Feedback") {
                                 var startupPresetMenuOpen by remember { mutableStateOf(false) }
@@ -766,9 +948,11 @@ fun DesktopAppUi(
                                 }
 
                                 }
-                            OutlinedButton(onClick = { showAdvanced = !showAdvanced }) { Text("Diagnostics") }
-                            if (showAdvanced) {
-                                DiagnosticLogViewerCard()
+                                    OutlinedButton(onClick = { showAdvanced = !showAdvanced }) { Text("Diagnostics") }
+                                    if (showAdvanced) {
+                                        DiagnosticLogViewerCard()
+                                    }
+                                }
                             }
                         }
                     }
@@ -906,6 +1090,92 @@ fun DiagnosticLogViewerCard() {
 }
 
 @Composable
+private fun DesktopHudButtonTile(
+    button: ClickButton,
+    pressLabel: String,
+    holdLabel: String?,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = UbuntuColors.PillSurface,
+        border = BorderStroke(1.dp, UbuntuColors.Border)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            HardwareButtonBadge(button, sizeDp = 32)
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = pressLabel,
+                    color = UbuntuColors.TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (holdLabel != null) "HOLD: $holdLabel" else "SINGLE",
+                    color = if (holdLabel != null) UbuntuColors.YaruOrange else UbuntuColors.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesktopNewProfileCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val borderColor = UbuntuColors.Outline
+    Box(
+        modifier = modifier
+            .heightIn(min = 78.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(UbuntuColors.PillSurface.copy(alpha = 0.6f))
+            .drawBehind {
+                drawRoundRect(
+                    color = borderColor,
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    style = Stroke(
+                        width = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+                    )
+                )
+            }
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "+ New Custom Profile",
+                color = UbuntuColors.TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 14.sp
+            )
+            Text(
+                text = "Start with an empty button layout",
+                color = UbuntuColors.TextSecondary,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun DesktopPresetCard(
     preset: MappingPreset,
     config: AppConfiguration,
@@ -914,42 +1184,50 @@ private fun DesktopPresetCard(
     onEdit: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    OutlinedCard(
+    Surface(
         onClick = onActivate,
-        modifier = modifier.heightIn(min = 132.dp),
-        colors = CardDefaults.outlinedCardColors(
-            containerColor = if (selected) UbuntuColors.YaruOrangeContainer else UbuntuColors.CardSurface
+        modifier = modifier.heightIn(min = 78.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) UbuntuColors.YaruOrangeContainer else UbuntuColors.CardSurface,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) UbuntuColors.YaruOrange else UbuntuColors.Border
         )
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(preset.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                PresetStore.targetLabel(preset, config, PlatformKind.DESKTOP).takeIf(String::isNotBlank)?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = UbuntuColors.TextSecondary,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = preset.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = UbuntuColors.TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = PresetStore.presetSummaryLine(preset, config, PlatformKind.DESKTOP),
+                    color = if (selected) UbuntuColors.TextPrimary.copy(alpha = 0.85f) else UbuntuColors.TextSecondary,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
-            IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, contentDescription = "Edit ${preset.name}") }
-        }
-
-        Column(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            for (buttons in listOf(listOf(ClickButton.Y), listOf(ClickButton.Z, ClickButton.A), listOf(ClickButton.B))) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    buttons.forEach { button ->
-                        val label = PresetStore.bindingLabel(preset, PresetBindingKey(button, PressType.SINGLE_CLICK))
-                        Text(
-                            "${button.shortBadge} · $label",
-                            modifier = Modifier.weight(1f, fill = buttons.size > 1).padding(horizontal = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+            TextButton(
+                onClick = onEdit,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.height(32.dp)
+            ) {
+                Text(
+                    text = "Edit",
+                    color = if (selected) UbuntuColors.YaruOrange else UbuntuColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
     }

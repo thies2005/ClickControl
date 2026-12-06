@@ -146,6 +146,126 @@ object PresetStore {
         return payload.label(action, platform)
     }
 
+    /**
+     * Concise, prefix-free action label for HUD legends and compact preset cards.
+     * Returns null for [MappedTargetAction.NONE] so Control cards never show "Disabled (No Action)".
+     */
+    fun shortActionLabel(
+        preset: MappingPreset,
+        key: PresetBindingKey,
+        config: AppConfiguration? = null,
+        platform: PlatformKind = PlatformKind.DESKTOP
+    ): String? {
+        val action = if (config != null) effectiveAction(preset, key, config) else (preset.bindings[key] ?: MappedTargetAction.NONE)
+        if (action == MappedTargetAction.NONE) return null
+        return when (action) {
+            MappedTargetAction.NONE -> null
+            MappedTargetAction.ANKI_FLIP_OR_AGAIN -> "Again"
+            MappedTargetAction.ANKI_FLIP_OR_HARD -> "Hard"
+            MappedTargetAction.ANKI_FLIP_OR_GOOD -> "Good"
+            MappedTargetAction.ANKI_FLIP_OR_EASY -> "Easy"
+            MappedTargetAction.ANKI_FLIP_ONLY -> "Flip"
+            MappedTargetAction.ANKI_UNDO -> "Undo"
+            MappedTargetAction.ANKI_BURY -> "Bury"
+            MappedTargetAction.MW_SHIFT_UP -> "Shift +"
+            MappedTargetAction.MW_SHIFT_DOWN -> "Shift –"
+            MappedTargetAction.MW_STEER_LEFT -> "Steer ←"
+            MappedTargetAction.MW_STEER_RIGHT -> "Steer →"
+            MappedTargetAction.MW_CAMERA -> "Camera"
+            MappedTargetAction.MW_EMOTE -> "Emote"
+            MappedTargetAction.MW_HUD -> "HUD"
+            MappedTargetAction.MW_CONFIRM -> "Select"
+            MappedTargetAction.MW_BACK -> "Back"
+            MappedTargetAction.MW_POWERUP -> "Power-Up"
+            MappedTargetAction.SCREEN_CLICK -> if (platform == PlatformKind.ANDROID) "Tap" else "Click"
+            MappedTargetAction.SCREEN_SCROLL -> when (preset.inputConfigs[key]?.scrollDirection) {
+                ScrollDirection.UP -> "Scroll ↑"
+                ScrollDirection.DOWN -> "Scroll ↓"
+                ScrollDirection.LEFT -> "Prev ←"
+                ScrollDirection.RIGHT -> "Next →"
+                null -> if (platform == PlatformKind.ANDROID) "Swipe" else "Scroll"
+            }
+            MappedTargetAction.KEYBOARD_INPUT -> {
+                if (platform == PlatformKind.ANDROID) return null
+                val cfg = preset.inputConfigs[key]
+                val keyName = when (cfg?.key) {
+                    PortableKey.UP -> "↑"
+                    PortableKey.DOWN -> "↓"
+                    PortableKey.LEFT -> "←"
+                    PortableKey.RIGHT -> "→"
+                    PortableKey.PAGE_UP -> "PgUp"
+                    PortableKey.PAGE_DOWN -> "PgDn"
+                    PortableKey.ESCAPE -> "Esc"
+                    PortableKey.SPACE -> "Space"
+                    PortableKey.ENTER -> "Enter"
+                    PortableKey.BACKSPACE -> "Bksp"
+                    PortableKey.DELETE -> "Del"
+                    null -> "Key"
+                    else -> cfg.key.name.removePrefix("DIGIT_")
+                }
+                val mods = listOfNotNull(
+                    "Ctrl".takeIf { cfg?.ctrl == true },
+                    "Alt".takeIf { cfg?.alt == true },
+                    "Shift".takeIf { cfg?.shift == true },
+                    "Meta".takeIf { cfg?.meta == true }
+                )
+                if (mods.isEmpty()) keyName else "${mods.joinToString("+")}+$keyName"
+            }
+        }
+    }
+
+    /** Single concise monospace summary line for compact preset switcher cards (e.g. "Again · Good · Shift – / Shift +"). */
+    fun presetSummaryLine(
+        preset: MappingPreset,
+        config: AppConfiguration,
+        platform: PlatformKind = PlatformKind.DESKTOP
+    ): String {
+        val y = shortActionLabel(preset, PresetBindingKey(ClickButton.Y, PressType.SINGLE_CLICK), config, platform)
+        val b = shortActionLabel(preset, PresetBindingKey(ClickButton.B, PressType.SINGLE_CLICK), config, platform)
+        val z = shortActionLabel(preset, PresetBindingKey(ClickButton.Z, PressType.SINGLE_CLICK), config, platform)
+        val a = shortActionLabel(preset, PresetBindingKey(ClickButton.A, PressType.SINGLE_CLICK), config, platform)
+        val plus = shortActionLabel(preset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK), config, platform)
+        val parts = buildList {
+            if (y != null) add(y)
+            if (b != null) add(b)
+            when {
+                z != null && a != null -> add("$z / $a")
+                z != null -> add(z)
+                a != null -> add(a)
+            }
+            if (isEmpty() && plus != null) add(plus)
+        }
+        return if (parts.isEmpty()) "Custom empty layout" else parts.joinToString(" · ")
+    }
+
+    /** Concise Android capability badge for preset cards. */
+    fun androidCapabilityBadge(preset: MappingPreset, config: AppConfiguration): String {
+        val actions = preset.bindings.values
+        val usesBike = actions.any { it.myWhooshAction != null }
+        val usesAnki = actions.any { it.ankiAction != null }
+        val usesGeneric = actions.any { it.isGenericInput }
+        val needsA11y = requiresAccessibilityOnAndroid(preset, config)
+        val a11yPrefix = if (needsA11y) "Accessibility" else "Zero Accessibility"
+        val targets = buildList {
+            if (usesAnki) {
+                add(
+                    when (preset.ankiTarget) {
+                        AnkiTarget.ANKIDROID -> if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
+                            "Built-In Viewer"
+                        } else {
+                            "Official AnkiDroid"
+                        }
+                        AnkiTarget.ANKICONNECT -> "AnkiConnect LAN"
+                        AnkiTarget.ANKIWEB -> "AnkiWeb"
+                    }
+                )
+            }
+            if (usesBike) add("OpenBikeControl")
+            if (usesGeneric && !usesAnki && !usesBike) add("Touch Swipes")
+        }
+        return if (targets.isEmpty()) a11yPrefix else "$a11yPrefix · ${targets.joinToString(" + ")}"
+    }
+
     fun isRepeatEnabled(config: AppConfiguration, button: ClickButton): Boolean {
         val preset = active(config) ?: return false
         val key = PresetBindingKey(button.canonicalButton, PressType.SINGLE_CLICK)

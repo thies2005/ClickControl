@@ -14,7 +14,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ankiride.bridge.core.*
@@ -24,25 +26,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Ubuntu / GNOME Adwaita Dark + Yaru accent palette.
+ * Carbon Trainer HUD dark palette for ClickControl Desktop.
  */
 object UbuntuColors {
-    val Background = Color(0xFF1E1E1E)
-    val SidebarSurface = Color(0xFF242424)
-    val CardSurface = Color(0xFF2B2B2B)
-    val ElevatedSurface = Color(0xFF333333)
-    val HighestSurface = Color(0xFF3D3D3D)
-    val TerminalSurface = Color(0xFF141414)
-    val Border = Color(0xFF3C3C3C)
-    val Outline = Color(0xFF585858)
-    val YaruOrange = Color(0xFFE95420)
-    val YaruOrangeContainer = Color(0xFF562211)
-    val TextPrimary = Color(0xFFF6F5F4)
-    val TextSecondary = Color(0xFFA9A7A4)
-    val Success = Color(0xFF33D17A)
-    val Warning = Color(0xFFF6D32D)
-    val Info = Color(0xFF62A0EA)
-    val Error = Color(0xFFF66151)
+    val Background = Color(0xFF0E1013)
+    val SidebarSurface = Color(0xFF14171C)
+    val CardSurface = Color(0xFF181C22)
+    val PillSurface = Color(0xFF111418)
+    val HeroGradientStart = Color(0xFF1D1917)
+    val HeroGradientEnd = Color(0xFF14171C)
+    val ElevatedSurface = Color(0xFF20252E)
+    val HighestSurface = Color(0xFF282E39)
+    val TerminalSurface = Color(0xFF0B0D10)
+    val Border = Color.White.copy(alpha = 0.10f)
+    val Outline = Color.White.copy(alpha = 0.20f)
+    val YaruOrange = Color(0xFFFF6B35)
+    val YaruOrangeContainer = Color(0xFF2A1B14)
+    val InfoTint = Color(0xFF16202C)
+    val InfoBorder = Color(0xFF38BDF8).copy(alpha = 0.28f)
+    val TextPrimary = Color(0xFFF4F4F5)
+    val TextSecondary = Color(0xFF9CA3AF)
+    val Success = Color(0xFF34D399)
+    val Warning = Color(0xFFFBBF24)
+    val Info = Color(0xFF38BDF8)
+    val Error = Color(0xFFF87171)
 }
 
 val ClickControlColors = darkColorScheme(
@@ -211,16 +218,17 @@ fun AdwRadioRow(
 fun StatusPill(
     text: String,
     dotColor: Color,
-    containerColor: Color = UbuntuColors.ElevatedSurface,
-    textColor: Color = UbuntuColors.TextPrimary
+    containerColor: Color = UbuntuColors.PillSurface,
+    textColor: Color = UbuntuColors.TextPrimary,
+    monospace: Boolean = false
 ) {
     Row(
         modifier = Modifier
             .background(containerColor, RoundedCornerShape(999.dp))
             .border(1.dp, UbuntuColors.Border, RoundedCornerShape(999.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
@@ -232,27 +240,77 @@ fun StatusPill(
             text = text,
             color = textColor,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Medium
+            fontWeight = FontWeight.Medium,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-fun HardwareButtonBadge(button: ClickButton, sizeDp: Int = 30) {
-    val bgColor = if (button.badgeColorHex == 0xFF0F172A) UbuntuColors.ElevatedSurface else Color(button.badgeColorHex)
+fun CarbonSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    monospace: Boolean = false
+) {
+    Row(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(UbuntuColors.PillSurface)
+            .border(1.dp, UbuntuColors.Border, RoundedCornerShape(10.dp))
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (selected) UbuntuColors.YaruOrange else Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    color = if (selected) Color(0xFF1A0700) else UbuntuColors.TextSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HardwareButtonBadge(button: ClickButton, sizeDp: Int = 32) {
+    val bgColor = Color(button.badgeColorHex)
+    val fgColor = Color(button.badgeForegroundHex)
     Box(
         modifier = Modifier
             .size(sizeDp.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bgColor)
-            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp)),
+            .clip(RoundedCornerShape(9.dp))
+            .background(bgColor),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = button.shortBadge,
-            color = Color.White,
-            fontWeight = FontWeight.Bold,
-            fontSize = (sizeDp * 0.44f).sp
+            color = fgColor,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = (sizeDp * 0.46f).sp,
+            maxLines = 1
         )
     }
 }
@@ -370,26 +428,19 @@ fun PresetEditor(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Desktop Anki Target selector (Desktop Anki / AnkiWeb — never AnkiDroid)
+                // Desktop Anki Target selector (Desktop Anki / AnkiWeb — single unified segmented control)
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Anki destination (for Anki actions in this preset)", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            AnkiTarget.ANKICONNECT to "Desktop Anki (AnkiConnect)",
-                            AnkiTarget.ANKIWEB to "AnkiWeb (Browser)"
-                        ).forEach { (target, label) ->
-                            FilterChip(
-                                selected = normalizedTarget == target,
-                                onClick = { draft = draft.copy(ankiTarget = target) },
-                                label = { Text(label) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = UbuntuColors.YaruOrangeContainer,
-                                    selectedLabelColor = UbuntuColors.TextPrimary
-                                ),
-                                modifier = Modifier.heightIn(min = 40.dp)
-                            )
-                        }
-                    }
+                    val targets = listOf(
+                        AnkiTarget.ANKICONNECT to "Desktop Anki (AnkiConnect)",
+                        AnkiTarget.ANKIWEB to "AnkiWeb (Browser)"
+                    )
+                    CarbonSegmentedControl(
+                        options = targets.map { it.second },
+                        selectedIndex = targets.indexOfFirst { it.first == normalizedTarget }.coerceAtLeast(0),
+                        onSelect = { idx -> draft = draft.copy(ankiTarget = targets[idx].first) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     if (normalizedTarget == AnkiTarget.ANKIWEB) {
                         Text(
                             "Keep an AnkiWeb browser tab focused. First grading press flips the card (Space); next press grades it (1–4).",
@@ -541,31 +592,68 @@ fun PresetEditor(
                 ) {
                     buttons.forEachIndexed { idx, button ->
                         val isSelected = button == selectedButton
-                        val pressSummary = PresetStore.bindingLabel(draft, PresetBindingKey(button, PressType.SINGLE_CLICK), PlatformKind.DESKTOP)
+                        val pressKey = PresetBindingKey(button, PressType.SINGLE_CLICK)
                         val holdKey = PresetBindingKey(button, PressType.LONG_PRESS)
-                        val singleRepeats = draft.inputConfigs[PresetBindingKey(button, PressType.SINGLE_CLICK)]?.repeatWhileHeld == true &&
-                            (draft.bindings[PresetBindingKey(button, PressType.SINGLE_CLICK)]?.isGenericInput == true)
-                        val holdSummary = if (singleRepeats) "Paused while Press repeats" else PresetStore.bindingLabel(draft, holdKey, PlatformKind.DESKTOP)
+                        val pressAction = draft.bindings[pressKey] ?: MappedTargetAction.NONE
+                        val holdAction = draft.bindings[holdKey] ?: MappedTargetAction.NONE
+                        val pressSummary = PresetStore.shortActionLabel(draft, pressKey, config, PlatformKind.DESKTOP) ?: "Unassigned"
+                        val singleRepeats = draft.inputConfigs[pressKey]?.repeatWhileHeld == true && pressAction.isGenericInput
+                        val holdSummary = when {
+                            singleRepeats -> "Paused while Press repeats"
+                            holdAction == MappedTargetAction.NONE -> null
+                            else -> PresetStore.shortActionLabel(draft, holdKey, config, PlatformKind.DESKTOP)
+                        }
+                        val subtitleText = if (holdSummary != null) {
+                            "Press: $pressSummary  •  Hold: $holdSummary"
+                        } else {
+                            "Press: $pressSummary"
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
                                 .background(if (isSelected) UbuntuColors.ElevatedSurface else UbuntuColors.SidebarSurface)
-                                .clickable { selectedButton = button }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                .clickable { selectedButton = button },
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            HardwareButtonBadge(button, sizeDp = 28)
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(button.displayName, fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium, fontSize = 13.sp)
-                                Text(
-                                    "Press: $pressSummary  •  Hold: $holdSummary",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = UbuntuColors.TextSecondary
-                                )
-                            }
-                            if (isSelected) {
-                                Text("Editing", color = UbuntuColors.YaruOrange, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(if (isSelected) UbuntuColors.YaruOrange else Color.Transparent)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                HardwareButtonBadge(button, sizeDp = 28)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        button.displayName,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                        fontSize = 13.sp,
+                                        color = UbuntuColors.TextPrimary
+                                    )
+                                    Text(
+                                        subtitleText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = UbuntuColors.TextSecondary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                if (isSelected) {
+                                    Text(
+                                        "EDITING",
+                                        color = UbuntuColors.YaruOrange,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
                         }
                         if (idx < buttons.lastIndex) HorizontalDivider(color = UbuntuColors.Border)
