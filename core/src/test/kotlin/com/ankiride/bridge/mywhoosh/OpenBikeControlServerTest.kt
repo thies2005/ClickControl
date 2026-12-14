@@ -199,7 +199,7 @@ class OpenBikeControlServerTest {
     fun greetingIsTheHeartbeatAndOnlyANamedMyWhooshClientIsSentCommands() = runBlocking {
         val (server, publisher) = newServer()
         val port = startOnFreePort(server)
-        assertEquals(listOf(port), publisher.published)
+        assertTrue("localhost-only bind must not publish over mDNS", publisher.published.isEmpty())
         assertTrue(server.isServerRunningFlow.value)
         // It asked for any free port, and that is still what it asked for after the bind.
         assertEquals(0, server.requestedPort())
@@ -755,8 +755,8 @@ class OpenBikeControlServerTest {
     fun busyPortGivesWayToAFreePortAndThatIsThePortPublished() = runBlocking {
         val (server, publisher) = newServer()
         val game: Socket
-        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
-            assertTrue(server.startServer(busy.localPort, bindLocalhostOnly = true))
+        ServerSocket(0, 50, InetAddress.getByName("0.0.0.0")).use { busy ->
+            assertTrue(server.startServer(busy.localPort, bindLocalhostOnly = false))
             val deadline = System.currentTimeMillis() + SETTLE_TIMEOUT_MS
             while (server.boundPort() == null && server.lastServerErrorFlow.value == null && System.currentTimeMillis() < deadline) {
                 delay(10L)
@@ -802,7 +802,7 @@ class OpenBikeControlServerTest {
             assertTrue("a stopped server takes a new start", server.startServer(port, bindLocalhostOnly = true))
             assertEquals(port, awaitBound(server))
             assertEquals("a restart must rebind the port it asked for, not fall back", port, server.requestedPort())
-            assertEquals(port, publisher.published.last())
+            assertTrue("localhost-only restart must not publish over mDNS", publisher.published.isEmpty())
             server.stopServer()
         }
     }

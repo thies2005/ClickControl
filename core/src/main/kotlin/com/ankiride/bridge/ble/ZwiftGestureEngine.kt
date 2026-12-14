@@ -119,7 +119,10 @@ class ZwiftGestureEngine @JvmOverloads constructor(
 
     @Synchronized
     fun tick(nowMs: Long = clockMs()) {
-        processButtonStates(emptyMap(), nowMs)
+        val heldStates = trackers.entries
+            .filter { it.value.isPressed }
+            .associate { it.key to true }
+        processButtonStates(heldStates, nowMs)
     }
 
     @Synchronized
@@ -130,6 +133,7 @@ class ZwiftGestureEngine @JvmOverloads constructor(
             if (isPressed && !tracker.isPressed) {
                 if (tracker.suppressedUntilRelease) return@forEach
 
+                var flushedExpiredPendingTap = false
                 if (tracker.pendingSingleTap) {
                     val pendingProfile = tracker.pendingSingleTapProfile
                     val deadline = tracker.pendingSingleTapDeadlineMs
@@ -149,6 +153,7 @@ class ZwiftGestureEngine @JvmOverloads constructor(
                         return@forEach
                     } else if (canEmit(tracker, nowMs)) {
                         recordAndEmit(tracker, button, PressType.SINGLE_CLICK, nowMs, isRepeat = false, profile = pendingProfile)
+                        flushedExpiredPendingTap = true
                     }
                 }
 
@@ -159,7 +164,7 @@ class ZwiftGestureEngine @JvmOverloads constructor(
                 tracker.holdActive = false
                 tracker.activeProfile = profile
                 tracker.repeatModeActive = profile.repeatEnabled
-                if (tracker.repeatModeActive && canEmit(tracker, nowMs)) {
+                if (tracker.repeatModeActive && (flushedExpiredPendingTap || canEmit(tracker, nowMs))) {
                     recordAndEmit(tracker, button, PressType.SINGLE_CLICK, nowMs, isRepeat = false, profile = profile)
                 }
             } else if (isPressed && tracker.isPressed) {

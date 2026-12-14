@@ -25,7 +25,7 @@ object ForegroundTargetGuard {
 
     /**
      * Returns true when [targetPackage] is null/blank (legacy unrestricted behavior) or matches
-     * [activePackage] (case-insensitive exact match).
+     * [activePackage] (exact case-sensitive match).
      */
     fun matchesPackageTarget(
         targetPackage: String?,
@@ -33,6 +33,6 @@ object ForegroundTargetGuard {
     ): Boolean {
         val needle = targetPackage?.trim()
         if (needle.isNullOrEmpty()) return true
-        return activePackage?.trim()?.equals(needle, ignoreCase = true) == true
+        return activePackage?.trim() == needle
     }
 }

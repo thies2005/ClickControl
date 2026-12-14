@@ -15,21 +15,22 @@ object PodSelectionPolicy {
     enum class Side { LEFT, RIGHT }
 
     fun sideFor(address: String, podType: Byte?, config: AppConfiguration): Side? {
-        val rightPin = config.pinnedRightPodMac?.takeIf { it.isNotBlank() }
-        val leftPin = config.pinnedLeftPodMac?.takeIf { it.isNotBlank() }
-        if (address.equals(rightPin, true) && address.equals(leftPin, true)) return null
+        val cleanAddress = address.trim()
+        val rightPin = config.pinnedRightPodMac?.trim()?.takeIf { it.isNotEmpty() }
+        val leftPin = config.pinnedLeftPodMac?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanAddress.equals(rightPin, true) && cleanAddress.equals(leftPin, true)) return null
 
         return when (config.podAssignment) {
             PodAssignment.SINGLE_CONTROLLER -> {
                 if ((rightPin != null || leftPin != null) &&
-                    !address.equals(rightPin, true) &&
-                    !address.equals(leftPin, true)
+                    !cleanAddress.equals(rightPin, true) &&
+                    !cleanAddress.equals(leftPin, true)
                 ) {
                     return null
                 }
                 when {
-                    address.equals(leftPin, true) -> Side.LEFT
-                    address.equals(rightPin, true) -> Side.RIGHT
+                    cleanAddress.equals(leftPin, true) -> Side.LEFT
+                    cleanAddress.equals(rightPin, true) -> Side.RIGHT
                     ZwiftPods.isLeftPodType(podType) -> Side.LEFT
                     else -> Side.RIGHT
                 }
@@ -37,7 +38,7 @@ object PodSelectionPolicy {
 
             PodAssignment.RIGHT_CONTROLLER_ONLY -> {
                 when {
-                    address.equals(rightPin, true) -> Side.RIGHT
+                    cleanAddress.equals(rightPin, true) -> Side.RIGHT
                     rightPin == null && ZwiftPods.isRightPodType(podType) -> Side.RIGHT
                     else -> null
                 }
@@ -45,14 +46,14 @@ object PodSelectionPolicy {
 
             PodAssignment.BOTH_CONTROLLERS -> {
                 val side = when {
-                    address.equals(rightPin, true) -> Side.RIGHT
-                    address.equals(leftPin, true) -> Side.LEFT
+                    cleanAddress.equals(rightPin, true) -> Side.RIGHT
+                    cleanAddress.equals(leftPin, true) -> Side.LEFT
                     ZwiftPods.isRightPodType(podType) -> Side.RIGHT
                     ZwiftPods.isLeftPodType(podType) -> Side.LEFT
                     else -> return null
                 }
                 val sidePin = if (side == Side.RIGHT) rightPin else leftPin
-                if (sidePin != null && !address.equals(sidePin, true)) null else side
+                if (sidePin != null && !cleanAddress.equals(sidePin, true)) null else side
             }
         }
     }

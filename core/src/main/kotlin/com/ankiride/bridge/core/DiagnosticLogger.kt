@@ -54,6 +54,24 @@ object DiagnosticLogger {
     private val _lastIssue = MutableStateFlow<LogEntry?>(null)
     val lastIssue: StateFlow<LogEntry?> = _lastIssue.asStateFlow()
 
+    private fun applyOwnerOnlyPermissions(file: File) {
+        runCatching {
+            if ("posix" in file.toPath().fileSystem.supportedFileAttributeViews()) {
+                Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"))
+            }
+        }
+    }
+
+    private fun sanitizeMessage(message: String): String = buildString(message.length) {
+        for (ch in message) {
+            if (ch == '\r' || ch == '\n' || ch.code in 0x00..0x1F || ch.code == 0x7F) {
+                append(' ')
+            } else {
+                append(ch)
+            }
+        }
+    }
+
     fun configureLogFile(file: File?, maxBytes: Long = DEFAULT_MAX_FILE_BYTES) {
         synchronized(lock) {
             maxLogFileBytes = maxBytes.coerceAtLeast(4096L)
@@ -72,11 +90,7 @@ object DiagnosticLogger {
                 }
                 if (!file.exists()) {
                     file.createNewFile()
-                    runCatching {
-                        if ("posix" in file.toPath().fileSystem.supportedFileAttributeViews()) {
-                            Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"))
-                        }
-                    }
+                    applyOwnerOnlyPermissions(file)
                 }
                 logFile = file
             } catch (_: Exception) {
@@ -97,6 +111,7 @@ object DiagnosticLogger {
         level: LogLevel = LogLevel.INFO,
         nowMs: Long = System.currentTimeMillis()
     ) {
+        val safeMessage = sanitizeMessage(message)
         synchronized(lock) {
             val formatted = synchronized(timeFormatter) {
                 timeFormatter.format(Date(nowMs))
@@ -110,7 +125,7 @@ object DiagnosticLogger {
                 formattedTime = formatted,
                 category = category,
                 level = level,
-                message = message
+                message = safeMessage
             )
             val current = _logs.value
             val updated = if (current.size >= MAX_LOG_ENTRIES) {
@@ -122,7 +137,7 @@ object DiagnosticLogger {
             if (level == LogLevel.WARN || level == LogLevel.ERROR) {
                 _lastIssue.value = entry
             }
-            appendToFileLocked("[$fileFormatted] [${level.name}] [${category.name}] $message")
+            appendToFileLocked("[$fileFormatted] [${level.name}] [${category.name}] $safeMessage")
         }
     }
 
@@ -134,6 +149,7 @@ object DiagnosticLogger {
                 if (backup.exists()) backup.delete()
                 target.renameTo(backup)
                 target.createNewFile()
+                applyOwnerOnlyPermissions(target)
             }
             FileOutputStream(target, true).use { fos ->
                 OutputStreamWriter(fos, StandardCharsets.UTF_8).use { writer ->

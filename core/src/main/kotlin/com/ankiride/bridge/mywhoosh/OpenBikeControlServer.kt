@@ -139,6 +139,7 @@ class OpenBikeControlServer(
     }
 
     private val lock = Any()
+    private val publishLock = Any()
     private val serviceLabel = if (serviceName.isEmpty()) "" else " '$serviceName'"
     private val logTag = "OpenBikeControl$serviceLabel"
 
@@ -260,8 +261,8 @@ class OpenBikeControlServer(
             leftover.forEach { detachLocked(it) }
             sessions.clear()
             publishClientCountLocked()
-            portPublisher.unpublish()
         }
+        runCatching { portPublisher.unpublish() }
         leftover.forEach { runCatching { it.socket.close() } }
         runCatching { socket?.close() }
     }
@@ -490,16 +491,39 @@ class OpenBikeControlServer(
                     LogCategory.MYWHOOSH,
                     "$logTag TCP server listening on ${server.inetAddress.hostAddress}:$boundPort"
                 )
-                // Advertised before the port is reported as bound, so that whoever sees the port
-                // knows mDNS already names it; under the lock, so a stop cannot slip in between
-                // the two and leave this advertisement behind.
-                runCatching { portPublisher.publish(boundPort) }.onFailure { e ->
-                    DiagnosticLogger.warn(LogCategory.MYWHOOSH, "$logTag could not advertise port $boundPort: ${e.message}")
-                }
                 serverSocket = server
-                _isServerRunningFlow.value = true
-                _boundPortFlow.value = boundPort
-                _lastServerErrorFlow.value = null
+            }
+            // Advertise over mDNS outside the state lock (and never when bound to localhost only)
+            // before reporting the port as bound, re-checking runGeneration afterwards in case
+            // stopServer() raced with publish().
+            val stoppedDuringPublish = synchronized(publishLock) {
+                val stillCurrentBefore = synchronized(lock) { run == runGeneration }
+                if (!stillCurrentBefore) {
+                    true
+                } else {
+                    if (!bindLocalhostOnly) {
+                        runCatching { portPublisher.publish(boundPort) }.onFailure { e ->
+                            DiagnosticLogger.warn(LogCategory.MYWHOOSH, "$logTag could not advertise port $boundPort: ${e.message}")
+                        }
+                    }
+                    val stillCurrentAfter = synchronized(lock) {
+                        if (run != runGeneration) {
+                            false
+                        } else {
+                            _isServerRunningFlow.value = true
+                            _boundPortFlow.value = boundPort
+                            _lastServerErrorFlow.value = null
+                            true
+                        }
+                    }
+                    if (!stillCurrentAfter && !bindLocalhostOnly) {
+                        runCatching { portPublisher.unpublish() }
+                    }
+                    !stillCurrentAfter
+                }
+            }
+            if (stoppedDuringPublish) {
+                return
             }
             coroutineScope {
                 val heartbeat = launch { heartbeatLoop() }
@@ -684,7 +708,7 @@ class OpenBikeControlServer(
             session.lastReceivedAtMs = clockMs()
             when (frame) {
                 OpenBikeInboundFrame.Keepalive -> Unit
-                is OpenBikeInboundFrame.AppInfo -> identified(session, frame.info)
+                is OpenBikeInboundFrame.AppInfo -> identified(session, frame.info, log)
                 is OpenBikeInboundFrame.Haptic ->
                     log.info("MyWhoosh confirmed action with 0x03 Haptic packet: [${hex(frame.payload)}]")
                 is OpenBikeInboundFrame.Unknown ->
@@ -693,11 +717,12 @@ class OpenBikeControlServer(
         }
     }
 
-    private fun identified(session: Session, info: OpenBikeAppInfo) {
+    private fun identified(session: Session, info: OpenBikeAppInfo, log: SessionLog) {
         val replaced: List<Session> = synchronized(lock) {
             if (session.closed || !sessions.contains(session)) {
                 return
             }
+            val wasIdentified = session.appInfo != null
             session.appInfo = info
             // MyWhoosh restarting on the same device replaces its stale connection. Another device
             // naming itself MyWhoosh must not be able to disconnect the game: both stay connected.
@@ -706,7 +731,7 @@ class OpenBikeControlServer(
             } else {
                 emptyList()
             }
-            if (info.isMyWhoosh) {
+            if (!wasIdentified && info.isMyWhoosh) {
                 commandGeneration++
                 _lastServerErrorFlow.value = null
             }
@@ -716,8 +741,7 @@ class OpenBikeControlServer(
         replaced.forEach { stale ->
             dropSession(stale, "replaced by a new MyWhoosh connection from ${stale.peerHost}")
         }
-        DiagnosticLogger.info(
-            LogCategory.MYWHOOSH,
+        log.info(
             "Application ${info.appId} (${info.appVersion}) from ${session.peerHost}, buttons: " +
                 "[${info.buttons.sorted().joinToString(" ") { "%02X".format(it) }}]"
         )
@@ -773,8 +797,8 @@ class OpenBikeControlServer(
             leftover.forEach { detachLocked(it) }
             sessions.clear()
             publishClientCountLocked()
-            portPublisher.unpublish()
         }
+        runCatching { portPublisher.unpublish() }
         leftover.forEach { runCatching { it.socket.close() } }
     }
 

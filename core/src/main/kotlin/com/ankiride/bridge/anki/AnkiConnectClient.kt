@@ -16,7 +16,7 @@ class AnkiConnectClient {
         const val DEFAULT_PORT = 8765
         const val SOCKET_TIMEOUT_MS = 1200
         const val FLIP_TO_GRADE_GUARD_MS = 350L
-        const val MAX_RESPONSE_CHARS = 8192
+        const val MAX_RESPONSE_CHARS = 2 * 1024 * 1024
         private val RESULT_FALSE = Regex("\"result\"\\s*:\\s*false\\b")
         private val ERROR_NULL = Regex("\"error\"\\s*:\\s*null\\b")
         private val CARD_ID_REGEX = Regex("\"cardId\"\\s*:\\s*(\\d+)")
