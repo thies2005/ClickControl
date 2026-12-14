@@ -47,7 +47,7 @@ compose.desktop {
                 TargetFormat.Exe
             )
             packageName = "ClickControl"
-            packageVersion = "4.0.0"
+            packageVersion = providers.gradleProperty("clickControlVersion").orElse("0.1.0").get()
             description = "Zwift Click v2 Bridge for Desktop Anki and MyWhoosh"
             vendor = "ClickControl"
 

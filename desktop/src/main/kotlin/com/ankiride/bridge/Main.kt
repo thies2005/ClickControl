@@ -32,6 +32,8 @@ import com.ankiride.bridge.ui.FloatingHudDesktopWindow
 import com.ankiride.bridge.ui.TraySnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import javax.imageio.ImageIO
 import java.io.File
 import java.io.IOException
@@ -322,21 +324,41 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
         val openBikeBoundPort by openBikeClient.boundPortFlow.collectAsState()
         val openBikeServerError by openBikeClient.lastServerErrorFlow.collectAsState()
 
+        val openBikeLifecycleMutex = remember { Mutex() }
+        var desiredOpenBikeTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+        var appliedOpenBikeTarget by remember { mutableStateOf<Pair<Int, Boolean>?>(null) }
+
         val syncOpenBikeServer: (Boolean, AppConfiguration) -> Unit = { running, cfg ->
             val shouldServe = running && PresetStore.activePresetUsesMyWhoosh(cfg)
-            if (!shouldServe) {
-                if (openBikeClient.isServerRunningFlow.value) {
-                    DiagnosticLogger.info(
-                        LogCategory.MYWHOOSH,
-                        "Stopping OpenBikeControl server (active preset does not use MyWhoosh)"
-                    )
-                    openBikeClient.stopServer()
+            val target = if (shouldServe) {
+                cfg.openBikeServerPort to (cfg.myWhooshLocation == MyWhooshLocation.ON_THIS_DEVICE)
+            } else {
+                null
+            }
+            desiredOpenBikeTarget = target
+            scope.launch(Dispatchers.IO) {
+                openBikeLifecycleMutex.withLock {
+                    val latest = desiredOpenBikeTarget
+                    if (latest == null) {
+                        if (appliedOpenBikeTarget != null || openBikeClient.isServerRunningFlow.value) {
+                            DiagnosticLogger.info(
+                                LogCategory.MYWHOOSH,
+                                "Stopping OpenBikeControl server (active preset does not use MyWhoosh)"
+                            )
+                            openBikeClient.stopServer()
+                        }
+                        appliedOpenBikeTarget = null
+                    } else if (!openBikeClient.isServerRunningFlow.value ||
+                        openBikeClient.requestedPort() != latest.first ||
+                        appliedOpenBikeTarget != latest
+                    ) {
+                        // Compared against the requested port, not the bound one: when the configured port
+                        // is taken the server listens on a free one, and that is not a reason to rebind again.
+                        openBikeClient.stopServer()
+                        openBikeClient.startServer(latest.first, bindLocalhostOnly = latest.second)
+                        appliedOpenBikeTarget = latest
+                    }
                 }
-            } else if (!openBikeClient.isServerRunningFlow.value || openBikeClient.requestedPort() != cfg.openBikeServerPort) {
-                // Compared against the requested port, not the bound one: when the configured port
-                // is taken the server listens on a free one, and that is not a reason to rebind again.
-                openBikeClient.stopServer()
-                openBikeClient.startServer(cfg.openBikeServerPort)
             }
         }
 
@@ -354,7 +376,12 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
             }
             bleController.disconnect()
             actionRouter.releaseAllHolds()
-            openBikeClient.stopServer()
+            lastBindLocalhostOnly = null
+            scope.launch(Dispatchers.IO) {
+                openBikeLifecycleMutex.withLock {
+                    openBikeClient.stopServer()
+                }
+            }
         }
 
         val toggleBridge: () -> Unit = {
@@ -428,18 +455,19 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
                 onToggleHud = {
                     updateConfig(config.copy(floatingHudPillEnabled = !config.floatingHudPillEnabled))
                 },
-                onQuit = ::requestQuit
+                onQuit = ::requestQuit,
+                onUnavailable = {
+                    if (!isMainWindowVisible) {
+                        DiagnosticLogger.warn(LogCategory.SYSTEM, "System tray unavailable; showing ClickControl window")
+                        isMainWindowVisible = true
+                    }
+                }
             )
         }
         DisposableEffect(Unit) {
             trayController.start(traySnapshot)
-            if (!isMainWindowVisible) {
-                if (trayController.isActive) {
-                    DiagnosticLogger.info(LogCategory.SYSTEM, "ClickControl started minimized in the top-bar tray")
-                } else {
-                    DiagnosticLogger.warn(LogCategory.SYSTEM, "System tray unavailable; showing ClickControl window")
-                    isMainWindowVisible = true
-                }
+            if (!isMainWindowVisible && trayController.isActive) {
+                DiagnosticLogger.info(LogCategory.SYSTEM, "ClickControl started minimized in the top-bar tray")
             }
             onDispose { trayController.close() }
         }
@@ -505,6 +533,33 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
                             scope.launch(Dispatchers.IO) {
                                 desktopAnkiDispatcher.dispatch(ankiAction)
                             }
+                        },
+                        onTestAnkiConnect = { onResult ->
+                            scope.launch(Dispatchers.IO) {
+                                val host = config.ubuntuAnkiConnectHost.trim().ifBlank { "127.0.0.1" }
+                                val port = config.ubuntuAnkiConnectPort
+                                val resp = ankiConnectClient.sendJsonRpcRaw(host, port, """{"action":"version","version":6}""")
+                                val ok = resp != null && Regex("\"error\"\\s*:\\s*null\\b").containsMatchIn(resp)
+                                if (ok) {
+                                    val version = Regex("\"result\"\\s*:\\s*(\\d+)").find(resp!!)?.groupValues?.getOrNull(1)
+                                    val msg = if (version != null) {
+                                        "Connected to AnkiConnect v$version at $host:$port"
+                                    } else {
+                                        "Connected to AnkiConnect at $host:$port"
+                                    }
+                                    DiagnosticLogger.info(LogCategory.ANKI, msg)
+                                    onResult(true, msg)
+                                } else {
+                                    val msg = "Could not reach AnkiConnect at $host:$port"
+                                    if (resp != null) {
+                                        DiagnosticLogger.warn(LogCategory.ANKI, "$msg (unexpected response)")
+                                    }
+                                    onResult(false, msg)
+                                }
+                            }
+                        },
+                        onDismissErrors = {
+                            bleController.clearLastWorkerError()
                         },
                         onTestMyWhooshAction = { mwAction ->
                             scope.launch {

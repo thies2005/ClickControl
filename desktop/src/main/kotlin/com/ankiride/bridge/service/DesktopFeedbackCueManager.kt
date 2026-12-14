@@ -5,15 +5,26 @@ import com.ankiride.bridge.core.AppConfiguration
 import com.ankiride.bridge.core.MappedTargetAction
 import com.ankiride.bridge.core.MyWhooshAction
 import java.awt.Toolkit
-import java.util.concurrent.Executors
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 
 object DesktopFeedbackCueManager {
 
-    private val audioExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "DesktopFeedbackToneThread").apply { isDaemon = true }
-    }
+    private val audioExecutor = ThreadPoolExecutor(
+        1,
+        1,
+        0L,
+        TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue(4),
+        ThreadFactory { runnable ->
+            Thread(runnable, "DesktopFeedbackToneThread").apply { isDaemon = true }
+        },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
 
     fun triggerCue(target: MappedTargetAction, config: AppConfiguration) {
         if (target == MappedTargetAction.NONE || !config.audioFeedbackEnabled) return

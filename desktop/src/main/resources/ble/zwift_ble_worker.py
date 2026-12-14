@@ -56,6 +56,8 @@ FOUR_ARROW_SILENCE_FACTOR = 2.0
 NOTIFICATION_QUEUE_MAXSIZE = 256
 BATTERY_POLL_INTERVAL_SEC = 15.0
 GATT_IO_TIMEOUT_SEC = 5.0
+HANDSHAKE_GATT_TIMEOUT_SEC = 10.0
+MAX_TRACKED_MACS = 512
 
 # Right Click v2 (0x0A) volatile 0x18 idle-reboot constants (mirrored from Kotlin :core PodKeepAlivePolicy.kt).
 RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC = 55
@@ -299,11 +301,7 @@ try:
 except ImportError:
     log("ERROR", "Python module 'bleak' is not installed. Please run: pip install bleak")
     emit_state("ERROR", "bleak_not_installed")
-    if "--scan-test" in sys.argv:
-        sys.exit(1)
-    while True:
-        time.sleep(10)
-        log("WARN", "Waiting for 'bleak' to be installed (pip install bleak)...")
+    sys.exit(1)
 
 
 def is_zwift_device(device, adv_data) -> bool:
@@ -433,6 +431,8 @@ async def setup_and_handshake(
         if is_current is not None and not is_current():
             return
         if is_zwift_unlock_request(data) and mac not in reported_unlocks:
+            if len(reported_unlocks) >= MAX_TRACKED_MACS:
+                reported_unlocks.clear()
             reported_unlocks.add(mac)
             log("WARN", f"Zwift unlock request from {mac}: the Zwift app has not unlocked this 4-Arrow pod in "
                         "the last ~24h, so its firmware stops it reporting buttons about 60s after each connect. "
@@ -456,7 +456,10 @@ async def setup_and_handshake(
         return False
 
     try:
-        await client.start_notify(measurement_char, notification_handler)
+        await asyncio.wait_for(
+            client.start_notify(measurement_char, notification_handler),
+            timeout=HANDSHAKE_GATT_TIMEOUT_SEC,
+        )
         log("INFO", f"Subscribed to measurement notifications ({measurement_char.uuid}) on {mac}")
     except Exception as ne:
         log("ERROR", f"Failed to subscribe to measurement char on {mac}: {ne}")
@@ -469,7 +472,10 @@ async def setup_and_handshake(
         props = [p.lower() for p in command_response_char.properties]
         if "notify" in props or "indicate" in props:
             try:
-                await client.start_notify(command_response_char, command_response_handler)
+                await asyncio.wait_for(
+                    client.start_notify(command_response_char, command_response_handler),
+                    timeout=HANDSHAKE_GATT_TIMEOUT_SEC,
+                )
                 log("INFO", f"Subscribed to command response updates ({command_response_char.uuid}) on {mac}")
             except Exception as ne:
                 log("WARN", f"Failed to subscribe to command response char on {mac}: {ne}")
@@ -477,13 +483,19 @@ async def setup_and_handshake(
     props = [p.lower() for p in control_point_char.properties]
     initial_response = "write" in props or "write-without-response" not in props
     try:
-        await client.write_gatt_char(control_point_char, RIDE_ON_HANDSHAKE, response=initial_response)
+        await asyncio.wait_for(
+            client.write_gatt_char(control_point_char, RIDE_ON_HANDSHAKE, response=initial_response),
+            timeout=HANDSHAKE_GATT_TIMEOUT_SEC,
+        )
         log("INFO", f"RideOn handshake write succeeded (response={initial_response}) on {mac}")
     except Exception as we:
         fallback_response = not initial_response
         log("WARN", f"RideOn write with response={initial_response} failed ({we}), retrying with response={fallback_response}...")
         try:
-            await client.write_gatt_char(control_point_char, RIDE_ON_HANDSHAKE, response=fallback_response)
+            await asyncio.wait_for(
+                client.write_gatt_char(control_point_char, RIDE_ON_HANDSHAKE, response=fallback_response),
+                timeout=HANDSHAKE_GATT_TIMEOUT_SEC,
+            )
             log("INFO", f"RideOn handshake fallback succeeded (response={fallback_response}) on {mac}")
         except Exception as we2:
             log("ERROR", f"RideOn handshake failed on {mac}: {we2}")
@@ -499,7 +511,10 @@ async def setup_and_handshake(
             props = [p.lower() for p in char.properties]
             if "notify" in props:
                 try:
-                    await client.start_notify(char, notification_handler)
+                    await asyncio.wait_for(
+                        client.start_notify(char, notification_handler),
+                        timeout=HANDSHAKE_GATT_TIMEOUT_SEC,
+                    )
                     log("INFO", f"Subscribed to additional notify characteristic {char.uuid} on {mac}")
                 except Exception as ne:
                     log("WARN", f"Failed to subscribe to additional notify char {char.uuid} on {mac}: {ne}")
@@ -570,6 +585,14 @@ class ZwiftBleWorker:
 
     def _pins(self):
         return {p for p in (self.pinned_right, self.pinned_left) if p}
+
+    def _track_mac(self, bucket: Set[str], mac: str) -> bool:
+        if mac in bucket:
+            return False
+        if len(bucket) >= MAX_TRACKED_MACS:
+            bucket.clear()
+        bucket.add(mac)
+        return True
 
     def fallback_side_for(self, mac, adv_data):
         """Side for a Zwift device of unknown type in two-controller mode: the free side that has no
@@ -878,12 +901,10 @@ class ZwiftBleWorker:
                     if not is_zwift_device(device, adv_data):
                         return
 
-                    if mac_upper not in self.discovered_macs:
-                        self.discovered_macs.add(mac_upper)
+                    if self._track_mac(self.discovered_macs, mac_upper):
                         emit_state("DISCOVERED", mac_upper)
                     pod_type = pod_label(adv_data)
-                    if pod_type != "type unknown" and mac_upper not in self.reported_types:
-                        self.reported_types.add(mac_upper)
+                    if pod_type != "type unknown" and self._track_mac(self.reported_types, mac_upper):
                         name = printable_text(getattr(device, "name", None) or getattr(adv_data, "local_name", None) or "Zwift Click", 48)
                         log("INFO", f"Discovered Zwift controller {mac_upper}: pod={pod_type}, name='{name}'")
 
@@ -899,14 +920,12 @@ class ZwiftBleWorker:
 
                     pins = self._pins()
                     if self.pod_mode == "single" and pins and mac_upper not in pins:
-                        if mac_upper not in self.reported_unknown:
-                            self.reported_unknown.add(mac_upper)
+                        if self._track_mac(self.reported_unknown, mac_upper):
                             log("INFO", f"Ignored controller {mac_upper} ({pod_label(adv_data)}) (pinned to {', '.join(sorted(pins))} so your second controller stays free)")
                         return
 
                     if self.pod_mode == "right_only":
-                        if mac_upper not in self.reported_unknown:
-                            self.reported_unknown.add(mac_upper)
+                        if self._track_mac(self.reported_unknown, mac_upper):
                             log("INFO", f"Ignored controller {mac_upper} ({pod_label(adv_data)}) because ClickControl is set to connect only to the A/B controller")
                         return
 
@@ -922,8 +941,7 @@ class ZwiftBleWorker:
                             found_adv = adv_data
                             found_side = fallback_side
                             found_event.set()
-                    elif mac_upper not in self.reported_unknown:
-                        self.reported_unknown.add(mac_upper)
+                    elif self._track_mac(self.reported_unknown, mac_upper):
                         identified = advertised_side(adv_data)
                         if self.pod_mode == "both" and identified is not None:
                             log("INFO", f"Ignored controller {mac_upper} ({pod_label(adv_data)}) because the {identified.lower()} side is pinned to another address")
@@ -1212,7 +1230,8 @@ def main():
     def handle_signal():
         log("INFO", "Received termination signal, shutting down...")
         if args.scan_test:
-            sys.exit(0)
+            for task in asyncio.all_tasks(loop):
+                task.cancel()
         else:
             worker.running = False
             if worker.stop_task is None or worker.stop_task.done():
@@ -1222,14 +1241,17 @@ def main():
         try:
             loop.add_signal_handler(sig, handle_signal)
         except (NotImplementedError, RuntimeError):
-            pass
+            try:
+                signal.signal(sig, lambda _signum, _frame: loop.call_soon_threadsafe(handle_signal))
+            except (ValueError, OSError, AttributeError):
+                pass
 
     try:
         if args.scan_test:
             loop.run_until_complete(run_scan_test(duration=args.duration))
         else:
             loop.run_until_complete(worker.run())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         if not args.scan_test:
             loop.run_until_complete(worker.stop())
     finally:

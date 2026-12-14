@@ -52,6 +52,10 @@ class DesktopZwiftBleController(
     private val _lastWorkerError = MutableStateFlow<String?>(null)
     val lastWorkerError: StateFlow<String?> = _lastWorkerError.asStateFlow()
 
+    fun clearLastWorkerError() {
+        _lastWorkerError.value = null
+    }
+
     private val _podBattery = MutableStateFlow<Map<String, Int>>(emptyMap())
     /** Latest battery level per pod address, from `19 10` notifications and the worker's battery reads. */
     val podBattery: StateFlow<Map<String, Int>> = _podBattery.asStateFlow()
@@ -439,15 +443,31 @@ class DesktopZwiftBleController(
 
             line.startsWith("RESET ") -> {
                 val parts = line.removePrefix("RESET ").trim().split(" ", limit = 2)
-                val mac = parts.getOrNull(0)?.uppercase()
+                val mac = parts.getOrNull(0)?.takeIf { it.isNotBlank() }?.uppercase()
                 val reason = parts.getOrNull(1) ?: "worker_reset"
                 if (mac != null) {
-                    podActiveMasks.remove(mac)
+                    val removedMask = podActiveMasks.remove(mac) ?: 0
+                    val remainingMask = podActiveMasks.values.fold(0) { acc, m -> acc or m }
+                    synchronized(currentButtonMapLock) {
+                        ClickButton.entries.forEach { button ->
+                            currentButtonMap[button] = (remainingMask and button.bitmask) != 0
+                        }
+                    }
+                    gestureEngine.clearDisconnectedButtons(remainingMask, suppressHeld = true)
+                    val clearedMask = removedMask and remainingMask.inv()
+                    ClickButton.entries.forEach { button ->
+                        if ((clearedMask and button.bitmask) != 0) {
+                            com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(button.canonicalButton)
+                        }
+                    }
                 } else {
                     podActiveMasks.clear()
+                    synchronized(currentButtonMapLock) {
+                        ClickButton.entries.forEach { currentButtonMap[it] = false }
+                    }
+                    gestureEngine.reset(suppressHeld = true)
+                    com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(null)
                 }
-                gestureEngine.reset(suppressHeld = true)
-                com.ankiride.bridge.service.DesktopGenericInputDispatcher.cancelPendingRepeats(null)
                 DiagnosticLogger.warn(LogCategory.BLE, "BLE worker requested button reset (${mac ?: "all"}: $reason)")
             }
 
@@ -745,8 +765,17 @@ class DesktopZwiftBleController(
             val venvProc = ProcessBuilder(basePython, "-m", "venv", venvDir.absolutePath)
                 .redirectErrorStream(true)
                 .start()
-            val venvOut = venvProc.inputStream.bufferedReader().readText()
-            val venvExit = venvProc.waitFor()
+            val venvOut = StringBuilder()
+            val venvDrain = Thread {
+                runCatching { venvProc.inputStream.bufferedReader().use { venvOut.append(it.readText()) } }
+            }.apply { isDaemon = true; name = "ClickControl-VenvDrain"; start() }
+            if (!venvProc.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) {
+                venvProc.destroyForcibly()
+                DiagnosticLogger.error(LogCategory.BLE, "Timed out creating python venv after 120s")
+                return null
+            }
+            venvDrain.join(1_000L)
+            val venvExit = venvProc.exitValue()
             if (venvExit != 0) {
                 DiagnosticLogger.error(LogCategory.BLE, "Failed to create python venv (exitCode=$venvExit): $venvOut")
                 return null
@@ -780,8 +809,17 @@ class DesktopZwiftBleController(
             val pipProc = ProcessBuilder(pipCmd)
                 .redirectErrorStream(true)
                 .start()
-            val pipOut = pipProc.inputStream.bufferedReader().readText()
-            val pipExit = pipProc.waitFor()
+            val pipOut = StringBuilder()
+            val pipDrain = Thread {
+                runCatching { pipProc.inputStream.bufferedReader().use { pipOut.append(it.readText()) } }
+            }.apply { isDaemon = true; name = "ClickControl-PipDrain"; start() }
+            if (!pipProc.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) {
+                pipProc.destroyForcibly()
+                DiagnosticLogger.error(LogCategory.BLE, "Timed out installing bleak via pip after 120s")
+                return null
+            }
+            pipDrain.join(1_000L)
+            val pipExit = pipProc.exitValue()
             if (pipExit != 0) {
                 DiagnosticLogger.error(LogCategory.BLE, "Failed to install bleak via pip (exitCode=$pipExit): $pipOut")
                 return null
@@ -817,20 +855,44 @@ class DesktopZwiftBleController(
     }
 
     private fun findSystemPythonExecutable(): String? {
-        val candidates = if (System.getProperty("os.name").lowercase().contains("win")) {
-            listOf("python.exe", "python3.exe", "python")
+        val isWindows = System.getProperty("os.name").lowercase().contains("win")
+        val candidates = if (isWindows) {
+            buildList {
+                val systemRoot = System.getenv("SystemRoot") ?: System.getenv("WINDIR") ?: "C:\\Windows"
+                val pyLauncher = File(systemRoot, "py.exe")
+                if (pyLauncher.isFile) add(pyLauncher.absolutePath)
+                val cwd = runCatching { File(".").canonicalFile }.getOrNull()
+                val pathEnv = System.getenv("PATH").orEmpty()
+                val names = listOf("python.exe", "python3.exe")
+                pathEnv.split(File.pathSeparatorChar)
+                    .map { it.trim().trim('"') }
+                    .filter { it.isNotBlank() }
+                    .forEach { dirPath ->
+                        val dir = File(dirPath)
+                        if (!dir.isAbsolute || !dir.isDirectory) return@forEach
+                        val canonicalDir = runCatching { dir.canonicalFile }.getOrNull()
+                        if (cwd != null && canonicalDir == cwd) return@forEach
+                        names.forEach { name ->
+                            val exe = File(dir, name)
+                            if (exe.isFile) add(exe.absolutePath)
+                        }
+                    }
+            }.distinct()
         } else {
-            listOf("python3", "python", "/usr/bin/python3", "/usr/local/bin/python3")
+            listOf("/usr/bin/python3", "/usr/local/bin/python3", "python3", "python")
         }
 
         for (cmd in candidates) {
+            var proc: Process? = null
             try {
                 val pb = ProcessBuilder(cmd, "--version")
-                val proc = pb.start()
+                proc = pb.start()
                 if (proc.waitFor(1500, java.util.concurrent.TimeUnit.MILLISECONDS) && proc.exitValue() == 0) {
                     return cmd
                 }
             } catch (_: Exception) {
+            } finally {
+                proc?.let { if (it.isAlive) it.destroyForcibly() }
             }
         }
         return null

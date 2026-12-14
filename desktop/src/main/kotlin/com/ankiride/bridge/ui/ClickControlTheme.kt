@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -14,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,7 +57,7 @@ object UbuntuColors {
 
 val ClickControlColors = darkColorScheme(
     primary = UbuntuColors.YaruOrange,
-    onPrimary = Color.White,
+    onPrimary = Color(0xFF1A0700),
     primaryContainer = UbuntuColors.YaruOrangeContainer,
     onPrimaryContainer = Color(0xFFFFDAD0),
     background = UbuntuColors.Background,
@@ -71,7 +74,7 @@ val ClickControlColors = darkColorScheme(
     inverseOnSurface = Color(0xFF1E1E1E),
     inversePrimary = Color(0xFFC34113),
     error = UbuntuColors.Error,
-    onError = Color.White,
+    onError = Color(0xFF2B0505),
     errorContainer = Color(0xFF6E1818),
     onErrorContainer = Color(0xFFFFDAD6),
     surfaceVariant = UbuntuColors.CardSurface,
@@ -126,9 +129,10 @@ fun AdwActionRow(
     subtitle: String? = null,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
-    val rowMod = Modifier
+    val rowMod = modifier
         .fillMaxWidth()
         .heightIn(min = 52.dp)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
@@ -173,11 +177,15 @@ fun AdwSwitchRow(
     AdwActionRow(
         title = title,
         subtitle = subtitle,
-        onClick = { onCheckedChange(!checked) },
+        modifier = Modifier.toggleable(
+            value = checked,
+            role = Role.Switch,
+            onValueChange = onCheckedChange
+        ),
         trailing = {
             Switch(
                 checked = checked,
-                onCheckedChange = onCheckedChange,
+                onCheckedChange = null,
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = UbuntuColors.YaruOrange,
@@ -200,11 +208,15 @@ fun AdwRadioRow(
     AdwActionRow(
         title = title,
         subtitle = subtitle,
-        onClick = onClick,
+        modifier = Modifier.selectable(
+            selected = selected,
+            role = Role.RadioButton,
+            onClick = onClick
+        ),
         leading = {
             RadioButton(
                 selected = selected,
-                onClick = onClick,
+                onClick = null,
                 colors = RadioButtonDefaults.colors(
                     selectedColor = UbuntuColors.YaruOrange,
                     unselectedColor = UbuntuColors.TextSecondary
@@ -341,19 +353,23 @@ fun PresetEditor(
     var editorRevision by remember { mutableIntStateOf(0) }
     var testJob by remember { mutableStateOf<Job?>(null) }
     var countdown by remember { mutableIntStateOf(0) }
+    var countdownKey by remember { mutableStateOf<PresetBindingKey?>(null) }
     var selectedButton by remember { mutableStateOf(ClickButton.Y) }
 
     LaunchedEffect(current.id, selectedButton, draft.bindings, draft.inputConfigs) {
         testJob?.cancel()
         countdown = 0
+        countdownKey = null
     }
     DisposableEffect(Unit) { onDispose { testJob?.cancel() } }
 
     val normalizedTarget = capabilities.normalizeAnkiTarget(draft.ankiTarget)
     val availableActions = remember(capabilities, normalizedTarget) { capabilities.availableActions(normalizedTarget) }
-    val hasUnsupportedAnkiWebUndo = normalizedTarget == AnkiTarget.ANKIWEB && draft.bindings.values.any { it == MappedTargetAction.ANKI_UNDO }
+    val hasUnsupportedAnkiWebAction = normalizedTarget == AnkiTarget.ANKIWEB && draft.bindings.values.any {
+        it == MappedTargetAction.ANKI_UNDO || it == MappedTargetAction.ANKI_BURY
+    }
 
-    val canSave = dirty && draft.name.isNotBlank() && !hasUnsupportedAnkiWebUndo && draft.bindings.all { (key, action) ->
+    val canSave = dirty && draft.name.isNotBlank() && !hasUnsupportedAnkiWebAction && draft.bindings.all { (key, action) ->
         !action.isGenericInput || draft.inputConfigs[key]?.let { capabilities.isValidInputConfig(action, it) } == true
     }
 
@@ -541,14 +557,14 @@ fun PresetEditor(
             }
         }
 
-        if (hasUnsupportedAnkiWebUndo) {
+        if (hasUnsupportedAnkiWebAction) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "AnkiWeb does not support Undo. Replace Undo bindings with Flip card or a grade before saving.",
+                    text = "AnkiWeb does not support Undo or Bury. Replace Undo/Bury bindings with Flip card or a grade before saving.",
                     color = MaterialTheme.colorScheme.onErrorContainer,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(14.dp)
@@ -742,7 +758,12 @@ fun PresetEditor(
                                             label = { Text("Click at current pointer") }
                                         )
                                         if (!payload.clickAtPointer) {
-                                            Text("Fixed screen area (% of primary display). Wayland fixed-area clicks require GNOME + flat acceleration + GTK4.", style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
+                                            val fixedAreaCopy = if (capabilities.supportsLinuxAutostart) {
+                                                "Fixed screen area (% of primary display). Wayland fixed-area clicks require GNOME + flat acceleration + GTK4."
+                                            } else {
+                                                "Fixed screen area (% of primary display)."
+                                            }
+                                            Text(fixedAreaCopy, style = MaterialTheme.typography.bodySmall, color = UbuntuColors.TextSecondary)
                                             AreaPercentFields(current.id, current, key, action, editorRevision, payload, ::update)
                                         }
                                         OutlinedTextField(
@@ -822,12 +843,16 @@ fun PresetEditor(
                                         label = { Text("Repeat while held") }
                                     )
                                 }
+                                val isThisKeyCountingDown = countdown > 0 && countdownKey == key
                                 OutlinedButton(
                                     onClick = {
-                                        if (countdown > 0) {
+                                        if (isThisKeyCountingDown) {
                                             testJob?.cancel()
                                             countdown = 0
+                                            countdownKey = null
                                         } else {
+                                            testJob?.cancel()
+                                            countdownKey = key
                                             testJob = testScope.launch {
                                                 try {
                                                     for (i in 3 downTo 1) {
@@ -837,13 +862,14 @@ fun PresetEditor(
                                                     testDispatcher.dispatch(action, payload)
                                                 } finally {
                                                     countdown = 0
+                                                    countdownKey = null
                                                 }
                                             }
                                         }
                                     },
                                     enabled = capabilities.isValidInputConfig(action, payload)
                                 ) {
-                                    Text(if (countdown > 0) "Cancel test ($countdown)" else "Test in 3 seconds")
+                                    Text(if (isThisKeyCountingDown) "Cancel test ($countdown)" else "Test in 3 seconds")
                                 }
                             }
                         }

@@ -23,6 +23,7 @@ class AnkiWebKeyboardBridge(
     @Volatile
     var lastFlipTimestampMs: Long = 0L
 
+    @Synchronized
     fun dispatch(action: AnkiAction, nowMs: Long = nowMsProvider()): Boolean {
         return when (action) {
             AnkiAction.FLIP_CARD -> {
@@ -31,6 +32,8 @@ class AnkiWebKeyboardBridge(
                     isAnswerVisible = true
                     lastFlipTimestampMs = nowMs
                     DiagnosticLogger.info(LogCategory.ANKI, "AnkiWeb (Browser): Flipped card (Space)")
+                } else {
+                    DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb (Browser): Failed to deliver Space key; card state unchanged")
                 }
                 ok
             }
@@ -56,6 +59,8 @@ class AnkiWebKeyboardBridge(
                 isAnswerVisible = true
                 lastFlipTimestampMs = nowMs
                 DiagnosticLogger.info(LogCategory.ANKI, "AnkiWeb (Browser): 1st press -> Show Answer (Space, armed 350ms guard)")
+            } else {
+                DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb (Browser): Failed to deliver Space key; card state unchanged")
             }
             return ok
         }
@@ -67,6 +72,8 @@ class AnkiWebKeyboardBridge(
         if (ok) {
             isAnswerVisible = false
             DiagnosticLogger.info(LogCategory.ANKI, "AnkiWeb (Browser): Graded card -> $label")
+        } else {
+            DiagnosticLogger.warn(LogCategory.ANKI, "AnkiWeb (Browser): Failed to deliver $label key; card state unchanged")
         }
         return ok
     }

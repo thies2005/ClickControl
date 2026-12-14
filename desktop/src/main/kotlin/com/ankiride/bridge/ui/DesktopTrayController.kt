@@ -76,37 +76,46 @@ internal class DesktopTrayController(
     private val onToggleBridge: () -> Unit,
     private val onSelectPreset: (String) -> Unit,
     private val onToggleHud: () -> Unit,
-    private val onQuit: () -> Unit
+    private val onQuit: () -> Unit,
+    private val onUnavailable: () -> Unit = {}
 ) : AutoCloseable {
 
+    private val sniLock = Any()
+    @Volatile private var closed: Boolean = false
     private var sniProcess: Process? = null
     private var sniWriter: BufferedWriter? = null
     private var sniScriptFile: File? = null
     private var awtTrayIcon: TrayIcon? = null
-    private var lastSnapshot: TraySnapshot? = null
+    @Volatile private var lastSnapshot: TraySnapshot? = null
     @Volatile var isActive: Boolean = false
         private set
 
     fun start(initial: TraySnapshot) {
+        closed = false
         lastSnapshot = initial
-        if (tryStartLinuxSni(initial)) {
-            isActive = true
+        val osName = System.getProperty("os.name", "").lowercase()
+        if (osName.contains("linux")) {
+            startLinuxSniAsync(initial)
             return
         }
         if (tryStartAwtTray(initial)) {
             isActive = true
+        } else {
+            onUnavailable()
         }
     }
 
     fun update(snapshot: TraySnapshot) {
         if (snapshot == lastSnapshot) return
         lastSnapshot = snapshot
-        sniWriter?.let { writer ->
-            try {
-                writer.write(snapshot.toJson())
-                writer.newLine()
-                writer.flush()
-            } catch (_: Exception) {
+        synchronized(sniLock) {
+            sniWriter?.let { writer ->
+                try {
+                    writer.write(snapshot.toJson())
+                    writer.newLine()
+                    writer.flush()
+                } catch (_: Exception) {
+                }
             }
         }
         awtTrayIcon?.let { icon ->
@@ -116,53 +125,128 @@ internal class DesktopTrayController(
         }
     }
 
-    private fun tryStartLinuxSni(initial: TraySnapshot): Boolean {
-        val osName = System.getProperty("os.name", "").lowercase()
-        if (!osName.contains("linux")) return false
+    private fun startLinuxSniAsync(initial: TraySnapshot) {
         val python = listOf("/usr/bin/python3", "python3").firstOrNull { candidate ->
             candidate.startsWith("/") && File(candidate).canExecute() || !candidate.startsWith("/")
-        } ?: return false
-        val stream = javaClass.getResourceAsStream("/tray/linux_sni_tray.py") ?: return false
-
-        return try {
-            val tempScript = Files.createTempFile("clickcontrol-tray-", ".py").toFile().apply {
-                deleteOnExit()
-                outputStream().use { out -> stream.copyTo(out) }
+        }
+        val stream = javaClass.getResourceAsStream("/tray/linux_sni_tray.py")
+        if (python == null || stream == null) {
+            if (tryStartAwtTray(initial)) {
+                isActive = true
+            } else {
+                onUnavailable()
             }
-            sniScriptFile = tempScript
-            val proc = ProcessBuilder(python, tempScript.absolutePath)
-                .redirectErrorStream(false)
-                .start()
-            val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
-            val writer = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
-            val readyLine = reader.readLine()
-            if (readyLine != "READY") {
-                proc.destroyForcibly()
-                tempScript.delete()
-                return false
-            }
-            sniProcess = proc
-            sniWriter = writer
-            writer.write(initial.toJson())
-            writer.newLine()
-            writer.flush()
+            return
+        }
 
-            Thread {
-                try {
-                    var line: String?
-                    while (reader.readLine().also { line = it } != null) {
-                        val cmd = line?.trim().orEmpty()
-                        if (cmd.startsWith("ACTION ")) {
-                            handleAction(cmd.removePrefix("ACTION ").trim())
+        Thread {
+            var tempScript: File? = null
+            var proc: Process? = null
+            try {
+                tempScript = Files.createTempFile("clickcontrol-tray-", ".py").toFile().apply {
+                    deleteOnExit()
+                    outputStream().use { out -> stream.copyTo(out) }
+                }
+                if (closed) {
+                    tempScript.delete()
+                    return@Thread
+                }
+                synchronized(sniLock) {
+                    sniScriptFile = tempScript
+                }
+                proc = ProcessBuilder(python, tempScript.absolutePath)
+                    .redirectErrorStream(false)
+                    .start()
+
+                val launchedProc = proc
+                // Drain stderr on a daemon thread so the subprocess cannot deadlock on a full pipe.
+                Thread {
+                    try {
+                        BufferedReader(InputStreamReader(launchedProc.errorStream, Charsets.UTF_8)).use { errReader ->
+                            var errLine: String?
+                            while (errReader.readLine().also { errLine = it } != null) {
+                                errLine?.takeIf { it.isNotBlank() }?.let {
+                                    DiagnosticLogger.warn(LogCategory.SYSTEM, "SNI tray stderr: $it")
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }.apply { isDaemon = true; name = "ClickControl-SNI-Tray-Stderr"; start() }
+
+                launchedProc.onExit().thenAccept { exited ->
+                    val wasCurrent = synchronized(sniLock) {
+                        if (sniProcess === exited) {
+                            sniProcess = null
+                            sniWriter = null
+                            true
+                        } else {
+                            false
                         }
                     }
-                } catch (_: Exception) {
+                    if (wasCurrent) {
+                        isActive = false
+                        if (!closed) {
+                            DiagnosticLogger.warn(
+                                LogCategory.SYSTEM,
+                                "SNI tray process exited unexpectedly (exitCode=${runCatching { exited.exitValue() }.getOrNull()})"
+                            )
+                        }
+                    }
                 }
-            }.apply { isDaemon = true; name = "ClickControl-SNI-Tray"; start() }
-            true
-        } catch (e: Exception) {
-            DiagnosticLogger.warn(LogCategory.SYSTEM, "SNI tray unavailable, falling back: ${e.message}")
-            false
+
+                val reader = BufferedReader(InputStreamReader(launchedProc.inputStream, Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(launchedProc.outputStream, Charsets.UTF_8))
+                val readyLine = reader.readLine()
+                if (closed || readyLine != "READY") {
+                    launchedProc.destroyForcibly()
+                    tempScript.delete()
+                    if (!closed) fallbackToAwtTray(initial)
+                    return@Thread
+                }
+
+                val snapshotToSend = lastSnapshot ?: initial
+                synchronized(sniLock) {
+                    if (closed) {
+                        launchedProc.destroyForcibly()
+                        tempScript.delete()
+                        return@Thread
+                    }
+                    sniProcess = launchedProc
+                    sniWriter = writer
+                    isActive = true
+                    writer.write(snapshotToSend.toJson())
+                    writer.newLine()
+                    writer.flush()
+                }
+
+                var line: String?
+                while (!closed && reader.readLine().also { line = it } != null) {
+                    val cmd = line?.trim().orEmpty()
+                    if (cmd.startsWith("ACTION ")) {
+                        handleAction(cmd.removePrefix("ACTION ").trim())
+                    }
+                }
+            } catch (e: Exception) {
+                proc?.let { if (it.isAlive) it.destroyForcibly() }
+                tempScript?.delete()
+                if (!closed) {
+                    DiagnosticLogger.warn(LogCategory.SYSTEM, "SNI tray unavailable, falling back: ${e.message}")
+                    fallbackToAwtTray(initial)
+                }
+            }
+        }.apply { isDaemon = true; name = "ClickControl-SNI-Tray"; start() }
+    }
+
+    private fun fallbackToAwtTray(initial: TraySnapshot) {
+        SwingUtilities.invokeLater {
+            if (closed) return@invokeLater
+            val snap = lastSnapshot ?: initial
+            if (tryStartAwtTray(snap)) {
+                isActive = true
+            } else {
+                onUnavailable()
+            }
         }
     }
 
@@ -237,17 +321,26 @@ internal class DesktopTrayController(
     }
 
     override fun close() {
+        closed = true
         isActive = false
-        try {
-            sniWriter?.close()
-        } catch (_: Exception) {
+        val procToStop: Process?
+        val scriptToDelete: File?
+        synchronized(sniLock) {
+            try {
+                sniWriter?.close()
+            } catch (_: Exception) {
+            }
+            sniWriter = null
+            procToStop = sniProcess
+            sniProcess = null
+            scriptToDelete = sniScriptFile
+            sniScriptFile = null
         }
-        sniProcess?.let { proc ->
+        procToStop?.let { proc ->
             proc.destroy()
             if (!proc.waitFor(1, TimeUnit.SECONDS)) proc.destroyForcibly()
         }
-        sniProcess = null
-        sniScriptFile?.delete()
+        scriptToDelete?.delete()
         awtTrayIcon?.let { icon ->
             try {
                 SystemTray.getSystemTray().remove(icon)
