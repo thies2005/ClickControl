@@ -326,9 +326,9 @@ class AnkiConnectClientTest {
                 out.write(header.toByteArray(Charsets.UTF_8))
                 out.flush()
 
-                // Stream 128 KB of data in chunks without closing socket (> 64 KB)
-                val chunk = "X".repeat(4096).toByteArray(Charsets.UTF_8)
-                for (i in 0 until 32) { // 32 * 4096 = 131,072 bytes
+                // Stream > 2 MiB of data in chunks without closing socket (> MAX_RESPONSE_CHARS)
+                val chunk = "X".repeat(65536).toByteArray(Charsets.UTF_8)
+                for (i in 0 until 40) { // 40 * 65536 = 2,621,440 bytes
                     try {
                         out.write(chunk)
                         out.flush()
@@ -350,7 +350,7 @@ class AnkiConnectClientTest {
                 AnkiConnectClient.MAX_RESPONSE_CHARS,
                 response!!.length
             )
-            assertEquals(8192, AnkiConnectClient.MAX_RESPONSE_CHARS)
+            assertEquals(2 * 1024 * 1024, AnkiConnectClient.MAX_RESPONSE_CHARS)
 
             // Verify dispatchAnkiConnectAction safely handles it without OutOfMemoryError
             val ok = client.dispatchAnkiConnectAction("127.0.0.1", port, AnkiAction.FLIP_CARD)

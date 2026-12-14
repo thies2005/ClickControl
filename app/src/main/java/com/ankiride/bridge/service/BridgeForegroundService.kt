@@ -125,6 +125,7 @@ class BridgeForegroundService : Service() {
 
     private var bleController: ZwiftBleController? = null
     private var openBikeServer: OpenBikeControlClient? = null
+    private var openBikeBoundLocalhostOnly: Boolean? = null
     private var myWhooshDispatcher: MyWhooshNetworkDispatcherImpl? = null
     private var ankiDispatcher: AnkiActionDispatcherImpl? = null
     private var actionRouter: ActionRouter? = null
@@ -162,16 +163,23 @@ class BridgeForegroundService : Service() {
     internal fun syncOpenBikeServer() {
         val server = openBikeServer ?: return
         val shouldServe = _isRunningFlow.value && PresetStore.activePresetUsesMyWhoosh(currentConfig)
+        val bindLocalhostOnly = currentConfig.myWhooshLocation == MyWhooshLocation.ON_THIS_DEVICE
         if (!shouldServe) {
             if (server.isServerRunningFlow.value) {
                 DiagnosticLogger.info(LogCategory.MYWHOOSH, "Stopping OpenBikeControl server (preset does not use MyWhoosh)")
                 server.stopServer()
+                openBikeBoundLocalhostOnly = null
             }
-        } else if (!server.isServerRunningFlow.value || server.requestedPort() != currentConfig.openBikeServerPort) {
+        } else if (
+            !server.isServerRunningFlow.value ||
+            server.requestedPort() != currentConfig.openBikeServerPort ||
+            openBikeBoundLocalhostOnly != bindLocalhostOnly
+        ) {
             // Compared against the requested port, not the bound one: when the configured port
             // is taken the server listens on a free one, and that is not a reason to rebind again.
             server.stopServer()
-            server.startServer(currentConfig.openBikeServerPort)
+            server.startServer(currentConfig.openBikeServerPort, bindLocalhostOnly = bindLocalhostOnly)
+            openBikeBoundLocalhostOnly = bindLocalhostOnly
         }
     }
 
@@ -275,6 +283,7 @@ class BridgeForegroundService : Service() {
         bleController?.disconnect()
         actionRouter?.releaseAllHolds()
         openBikeServer?.stopServer()
+        openBikeBoundLocalhostOnly = null
 
         bleController = null
         openBikeServer = null
@@ -295,6 +304,7 @@ class BridgeForegroundService : Service() {
             activeServiceInstance = null
         }
         stopBridge()
+        FeedbackCueManager.release()
         serviceScope.cancel()
         super.onDestroy()
     }

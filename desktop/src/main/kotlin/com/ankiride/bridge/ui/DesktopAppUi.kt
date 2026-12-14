@@ -90,6 +90,8 @@ fun DesktopAppUi(
     bleWorkerError: String? = null,
     onSimulateGesture: (ClickButton, PressType) -> Unit = { _, _ -> },
     onTestAnkiAction: (AnkiAction) -> Unit = {},
+    onTestAnkiConnect: ((Boolean, String) -> Unit) -> Unit = { _ -> },
+    onDismissErrors: () -> Unit = {},
     onTestMyWhooshAction: (MyWhooshAction) -> Unit = {},
     lastRoutedActionLabel: String = "Ready",
     onMinimize: () -> Unit = {},
@@ -124,6 +126,13 @@ fun DesktopAppUi(
     val testScope = rememberCoroutineScope()
     var ankiTestCountdown by remember { mutableIntStateOf(0) }
     var ankiTestJob by remember { mutableStateOf<Job?>(null) }
+    var ankiConnectTestStatus by remember { mutableStateOf<String?>(null) }
+    var ankiConnectTestOk by remember { mutableStateOf(false) }
+    var dismissedOpenBikeError by remember { mutableStateOf<String?>(null) }
+    var dismissedBleWorkerError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(openBikeError) { if (openBikeError == null) dismissedOpenBikeError = null }
+    LaunchedEffect(bleWorkerError) { if (bleWorkerError == null) dismissedBleWorkerError = null }
+    LaunchedEffect(config.ubuntuAnkiConnectHost, config.ubuntuAnkiConnectPort) { ankiConnectTestStatus = null }
     LaunchedEffect(activePreset?.id, activePreset?.ankiTarget) {
         ankiTestJob?.cancel()
         ankiTestCountdown = 0
@@ -348,13 +357,15 @@ fun DesktopAppUi(
                                 }
                             }
 
-                            val activeErrorBanner = openBikeError
-                                ?: bleWorkerError
+                            val visibleOpenBikeError = openBikeError?.takeIf { it != dismissedOpenBikeError }
+                            val visibleBleWorkerError = bleWorkerError?.takeIf { it != dismissedBleWorkerError }
+                            val activeErrorBanner = visibleOpenBikeError
+                                ?: visibleBleWorkerError
                                 ?: lastIssue?.takeIf { it.level == LogLevel.ERROR || it.level == LogLevel.WARN }?.let {
                                     "${it.category.name}: ${it.message}"
                                 }
                             if (!activeErrorBanner.isNullOrBlank()) {
-                                val isErrorLevel = openBikeError != null || bleWorkerError != null || lastIssue?.level == LogLevel.ERROR
+                                val isErrorLevel = visibleOpenBikeError != null || visibleBleWorkerError != null || lastIssue?.level == LogLevel.ERROR
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (isErrorLevel) MaterialTheme.colorScheme.errorContainer else UbuntuColors.YaruOrangeContainer,
@@ -380,7 +391,12 @@ fun DesktopAppUi(
                                                 },
                                                 shape = RoundedCornerShape(8.dp)
                                             ) { Text("Logs") }
-                                            TextButton(onClick = { DiagnosticLogger.dismissLastIssue() }) {
+                                            TextButton(onClick = {
+                                                dismissedOpenBikeError = openBikeError
+                                                dismissedBleWorkerError = bleWorkerError
+                                                DiagnosticLogger.dismissLastIssue()
+                                                onDismissErrors()
+                                            }) {
                                                 Text("Dismiss")
                                             }
                                         }
@@ -445,13 +461,15 @@ fun DesktopAppUi(
                                         val primaryButtons = listOf(ClickButton.Y, ClickButton.B, ClickButton.Z, ClickButton.A)
                                         val legendButtons = buildList {
                                             addAll(primaryButtons)
-                                            val plusBound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK), config, PlatformKind.DESKTOP) != null ||
-                                                PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.LONG_PRESS), config, PlatformKind.DESKTOP) != null
+                                            val plusBound = PressType.entries.any { pt ->
+                                                PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, pt), config, PlatformKind.DESKTOP) != null
+                                            }
                                             if (plusBound) add(ClickButton.SHIFT_UP_RIGHT)
                                             if (config.podAssignment == PodAssignment.BOTH_CONTROLLERS) {
                                                 listOf(ClickButton.UP, ClickButton.DOWN, ClickButton.LEFT, ClickButton.RIGHT, ClickButton.SHIFT_DOWN_LEFT).forEach { btn ->
-                                                    val bound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.SINGLE_CLICK), config, PlatformKind.DESKTOP) != null ||
-                                                        PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.LONG_PRESS), config, PlatformKind.DESKTOP) != null
+                                                    val bound = PressType.entries.any { pt ->
+                                                        PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, pt), config, PlatformKind.DESKTOP) != null
+                                                    }
                                                     if (bound) add(btn)
                                                 }
                                             }
@@ -476,10 +494,17 @@ fun DesktopAppUi(
                                                             config,
                                                             PlatformKind.DESKTOP
                                                         )
+                                                        val doubleTapLabel = PresetStore.shortActionLabel(
+                                                            activePreset,
+                                                            PresetBindingKey(button, PressType.DOUBLE_TAP),
+                                                            config,
+                                                            PlatformKind.DESKTOP
+                                                        )
                                                         DesktopHudButtonTile(
                                                             button = button,
                                                             pressLabel = pressLabel ?: "—",
                                                             holdLabel = holdLabel,
+                                                            doubleTapLabel = doubleTapLabel,
                                                             modifier = Modifier.weight(1f)
                                                         )
                                                     }
@@ -703,12 +728,28 @@ fun DesktopAppUi(
                                                     modifier = Modifier.weight(1f)
                                                 )
                                                 OutlinedButton(
-                                                    onClick = { onTestAnkiAction(AnkiAction.FLIP_CARD) },
+                                                    onClick = {
+                                                        ankiConnectTestStatus = "Testing AnkiConnect…"
+                                                        ankiConnectTestOk = true
+                                                        onTestAnkiConnect { ok, msg ->
+                                                            testScope.launch {
+                                                                ankiConnectTestOk = ok
+                                                                ankiConnectTestStatus = msg
+                                                            }
+                                                        }
+                                                    },
                                                     shape = RoundedCornerShape(8.dp),
                                                     modifier = Modifier.padding(top = 8.dp).height(56.dp)
                                                 ) {
                                                     Text("Test", maxLines = 1, softWrap = false)
                                                 }
+                                            }
+                                            ankiConnectTestStatus?.let { status ->
+                                                Text(
+                                                    text = status,
+                                                    color = if (ankiConnectTestOk) UbuntuColors.Success else UbuntuColors.Error,
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
                                             }
                                         }
                                     }
@@ -1094,8 +1135,13 @@ private fun DesktopHudButtonTile(
     button: ClickButton,
     pressLabel: String,
     holdLabel: String?,
+    doubleTapLabel: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val secondaryParts = buildList {
+        if (holdLabel != null) add("HOLD: $holdLabel")
+        if (doubleTapLabel != null) add("2×: $doubleTapLabel")
+    }
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
@@ -1118,8 +1164,8 @@ private fun DesktopHudButtonTile(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (holdLabel != null) "HOLD: $holdLabel" else "SINGLE",
-                    color = if (holdLabel != null) UbuntuColors.YaruOrange else UbuntuColors.TextSecondary,
+                    text = if (secondaryParts.isNotEmpty()) secondaryParts.joinToString(" · ") else "SINGLE",
+                    color = if (secondaryParts.isNotEmpty()) UbuntuColors.YaruOrange else UbuntuColors.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,

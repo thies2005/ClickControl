@@ -11,6 +11,7 @@ import com.ankiride.bridge.core.LogCategory
 import com.ankiride.bridge.core.PlatformCapabilities
 import com.ankiride.bridge.core.PresetStore
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
@@ -40,14 +41,23 @@ class AnkiActionDispatcherImpl(
 
         return when (target) {
             AnkiTarget.ANKICONNECT -> {
-                ioExecutor.execute {
-                    ankiConnectClient.dispatchAnkiConnectAction(
-                        host = config.ubuntuAnkiConnectHost,
-                        port = config.ubuntuAnkiConnectPort,
-                        action = action
-                    )
+                if (ioExecutor.isShutdown) {
+                    DiagnosticLogger.warn(LogCategory.ANKI, "Skipped AnkiConnect $action: dispatcher is shutting down")
+                    return false
                 }
-                true
+                try {
+                    ioExecutor.execute {
+                        ankiConnectClient.dispatchAnkiConnectAction(
+                            host = config.ubuntuAnkiConnectHost,
+                            port = config.ubuntuAnkiConnectPort,
+                            action = action
+                        )
+                    }
+                    true
+                } catch (_: RejectedExecutionException) {
+                    DiagnosticLogger.warn(LogCategory.ANKI, "Skipped AnkiConnect $action: executor rejected task during shutdown")
+                    false
+                }
             }
             AnkiTarget.ANKIWEB -> {
                 val service = serviceProvider() ?: run {

@@ -49,5 +49,29 @@ class AnkiWebKeyboardBridgeTest {
         }
 
         assertFalse(bridge.dispatch(AnkiAction.UNDO, nowMs = t))
+        assertFalse(bridge.dispatch(AnkiAction.BURY, nowMs = t))
+    }
+
+    @Test
+    fun failedKeyDeliveryDoesNotToggleAnswerVisibility() {
+        var allowSend = false
+        val bridge = AnkiWebKeyboardBridge(sendKey = { allowSend })
+
+        // Failed flip must not mark answer visible
+        assertFalse(bridge.dispatch(AnkiAction.FLIP_CARD, nowMs = 1000L))
+        assertFalse(bridge.isAnswerVisible)
+        assertEquals(0L, bridge.lastFlipTimestampMs)
+
+        assertFalse(bridge.dispatch(AnkiAction.FLIP_OR_GOOD, nowMs = 1000L))
+        assertFalse(bridge.isAnswerVisible)
+
+        // Succeed flip, then fail grade: must stay answer-visible
+        allowSend = true
+        assertTrue(bridge.dispatch(AnkiAction.FLIP_OR_GOOD, nowMs = 2000L))
+        assertTrue(bridge.isAnswerVisible)
+
+        allowSend = false
+        assertFalse(bridge.dispatch(AnkiAction.FLIP_OR_GOOD, nowMs = 2500L))
+        assertTrue(bridge.isAnswerVisible)
     }
 }

@@ -196,9 +196,9 @@ class DesktopMyWhooshDispatcherTest {
     @Test
     fun testPortConflictFallsBackToAFreePortThatIsAdvertised() = runBlocking {
         DiagnosticLogger.clear()
-        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
+        ServerSocket(0, 50, InetAddress.getByName("0.0.0.0")).use { busy ->
             val port = busy.localPort
-            assertTrue(openBikeClient.startServer(port, bindLocalhostOnly = true))
+            assertTrue(openBikeClient.startServer(port, bindLocalhostOnly = false))
             val bound = awaitBound(openBikeClient)
 
             // Taken: a free port is used instead, and that is the port mDNS announces.

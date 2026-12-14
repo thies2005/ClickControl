@@ -25,9 +25,9 @@ class ForegroundTargetGuardTest {
     }
 
     @Test
-    fun packageTargetMatchesExactPackageCaseInsensitively() {
+    fun packageTargetMatchesExactPackageCaseSensitively() {
         assertTrue(ForegroundTargetGuard.matchesPackageTarget("com.ichi2.anki", "com.ichi2.anki"))
-        assertTrue(ForegroundTargetGuard.matchesPackageTarget("com.ichi2.anki", "COM.ICHI2.ANKI"))
+        assertFalse(ForegroundTargetGuard.matchesPackageTarget("com.ichi2.anki", "COM.ICHI2.ANKI"))
         assertFalse(ForegroundTargetGuard.matchesPackageTarget("com.ichi2.anki", "com.android.chrome"))
         assertFalse(ForegroundTargetGuard.matchesPackageTarget("com.ichi2.anki", null))
     }

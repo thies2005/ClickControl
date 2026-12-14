@@ -47,7 +47,15 @@ compose.desktop {
                 TargetFormat.Exe
             )
             packageName = "ClickControl"
-            packageVersion = "4.0.0"
+            val requestedVersion = providers.gradleProperty("clickControlVersion").orElse("0.1.0").get()
+            val semverParts = requestedVersion.substringBefore('-').split('.').mapNotNull { it.toIntOrNull() }
+            // Compose Desktop / jpackage requires MAJOR >= 1 for Dmg/Msi/Exe; normalize 0.x.y pre-1.0 versions.
+            packageVersion = when {
+                semverParts.isNotEmpty() && semverParts[0] > 0 -> semverParts.take(3).joinToString(".")
+                semverParts.size >= 3 -> "1.${semverParts[1]}.${semverParts[2]}"
+                semverParts.size == 2 -> "1.${semverParts[1]}.0"
+                else -> "1.0.0"
+            }
             description = "Zwift Click v2 Bridge for Desktop Anki and MyWhoosh"
             vendor = "ClickControl"
 

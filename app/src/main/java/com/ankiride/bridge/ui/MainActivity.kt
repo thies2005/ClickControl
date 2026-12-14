@@ -21,10 +21,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -186,11 +190,16 @@ fun ClickControlApp(
     val discovered by ZwiftBleController.discoveredAddresses.collectAsStateWithLifecycle()
     val controllerNotice by BridgeForegroundService.controllerNoticeFlow.collectAsStateWithLifecycle()
 
+    var startupDefaultApplied by rememberSaveable { mutableStateOf(false) }
     var config by remember {
-        mutableStateOf(
-            if (isRunning) BridgeForegroundService.currentConfig
-            else PresetStore.applyStartupDefaultPreset(ButtonMappingStore.loadFullConfiguration(context))
-        )
+        val initial = if (isRunning) {
+            BridgeForegroundService.currentConfig
+        } else {
+            val loaded = ButtonMappingStore.loadFullConfiguration(context)
+            if (!startupDefaultApplied) PresetStore.applyStartupDefaultPreset(loaded) else loaded
+        }
+        startupDefaultApplied = true
+        mutableStateOf(initial)
     }
     var page by rememberSaveable { mutableIntStateOf(0) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -255,6 +264,13 @@ fun ClickControlApp(
             presetName = preset?.name ?: "Default",
             ankiTarget = preset?.ankiTarget ?: AnkiTarget.ANKIDROID
         )
+    }
+
+    val systemDark = isSystemInDarkTheme()
+    val activeDarkTheme = when (config.themeMode) {
+        AppThemeMode.SYSTEM -> systemDark
+        AppThemeMode.DARK, AppThemeMode.CARBON_HUD -> true
+        AppThemeMode.LIGHT -> false
     }
 
     ClickControlExpressiveTheme(
@@ -330,6 +346,7 @@ fun ClickControlApp(
 
                             1 -> StudyTab(
                                 config = config,
+                                darkTheme = activeDarkTheme,
                                 bottomClearance = floatingNavClearance,
                                 onSwitchToBuiltIn = {
                                     config = config.copy(ankiDroidDeliveryMode = AnkiDroidDeliveryMode.NATIVE_VIEWER)
@@ -465,39 +482,52 @@ private fun FloatingPillNavBar(
         shadowElevation = 8.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = if (compact) 4.dp else 6.dp),
+            modifier = Modifier
+                .selectableGroup()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 6.dp, vertical = if (compact) 4.dp else 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             items.forEach { (label, icon, idx) ->
                 val selected = selectedPage == idx
+                val showLabel = selected || !compact
                 Surface(
-                    onClick = { onSelect(idx) },
                     shape = CircleShape,
-                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
+                            onClick = { onSelect(idx) }
+                        )
                 ) {
                     Row(
-                        modifier = Modifier.padding(
-                            horizontal = if (selected) 14.dp else 11.dp,
-                            vertical = if (compact) 7.dp else 9.dp
-                        ),
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .padding(
+                                horizontal = if (selected) 12.dp else 10.dp,
+                                vertical = if (compact) 6.dp else 8.dp
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = icon,
-                            contentDescription = label,
+                            contentDescription = if (showLabel) null else label,
                             modifier = Modifier.size(18.dp),
                             tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (selected || !compact) {
+                        if (showLabel) {
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -542,6 +572,7 @@ private fun ClickControlTopBar(page: Int, isRunning: Boolean, showPill: Boolean)
 @Composable
 private fun StudyTab(
     config: AppConfiguration,
+    darkTheme: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
     onSwitchToBuiltIn: () -> Unit
 ) {
@@ -549,6 +580,7 @@ private fun StudyTab(
     if (config.ankiDroidDeliveryMode == AnkiDroidDeliveryMode.NATIVE_VIEWER) {
         NativeAnkiViewer(
             onClose = null,
+            darkTheme = darkTheme,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp)
@@ -732,11 +764,7 @@ private fun ControlTab(
                     )
                 ) {
                     Text(
-                        text = when {
-                            connected -> "Connected"
-                            isRunning -> "Disconnect"
-                            else -> "Connect"
-                        },
+                        text = if (isRunning) "Disconnect" else "Connect",
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
@@ -891,13 +919,15 @@ private fun ControlTab(
                         }
 
                         // 2x2 Grid of colored Y / B / Z / A chips (+ optional '+' and Left pod if Two-Controller Mode)
+                        fun hasAnyBinding(btn: ClickButton): Boolean = PressType.entries.any { press ->
+                            PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, press), config, PlatformKind.ANDROID) != null
+                        }
                         val legendButtons = buildList {
                             addAll(listOf(ClickButton.Y, ClickButton.B, ClickButton.Z, ClickButton.A))
-                            val plusBound = PresetStore.shortActionLabel(activePreset, PresetBindingKey(ClickButton.SHIFT_UP_RIGHT, PressType.SINGLE_CLICK), config, PlatformKind.ANDROID) != null
-                            if (plusBound) add(ClickButton.SHIFT_UP_RIGHT)
+                            if (hasAnyBinding(ClickButton.SHIFT_UP_RIGHT)) add(ClickButton.SHIFT_UP_RIGHT)
                             if (config.podAssignment == PodAssignment.BOTH_CONTROLLERS) {
                                 listOf(ClickButton.UP, ClickButton.DOWN, ClickButton.LEFT, ClickButton.RIGHT, ClickButton.SHIFT_DOWN_LEFT).forEach { btn ->
-                                    if (PresetStore.shortActionLabel(activePreset, PresetBindingKey(btn, PressType.SINGLE_CLICK), config, PlatformKind.ANDROID) != null) {
+                                    if (hasAnyBinding(btn)) {
                                         add(btn)
                                     }
                                 }
@@ -922,6 +952,17 @@ private fun ControlTab(
                                             config,
                                             PlatformKind.ANDROID
                                         )
+                                        val doubleLabel = PresetStore.shortActionLabel(
+                                            activePreset,
+                                            PresetBindingKey(button, PressType.DOUBLE_TAP),
+                                            config,
+                                            PlatformKind.ANDROID
+                                        )
+                                        val secondaryLegend = when {
+                                            holdLabel != null -> "HOLD: $holdLabel"
+                                            doubleLabel != null -> "2×: $doubleLabel"
+                                            else -> "SINGLE"
+                                        }
                                         Surface(
                                             onClick = { onEditButton(button) },
                                             shape = RoundedCornerShape(16.dp),
@@ -945,10 +986,10 @@ private fun ControlTab(
                                                         overflow = TextOverflow.Ellipsis
                                                     )
                                                     Text(
-                                                        text = if (holdLabel != null) "HOLD: $holdLabel" else "SINGLE",
+                                                        text = secondaryLegend,
                                                         fontFamily = FontFamily.Monospace,
                                                         fontSize = 10.sp,
-                                                        color = if (holdLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        color = if (holdLabel != null || doubleLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis
                                                     )
@@ -1712,9 +1753,15 @@ private fun DiagnosticsScreen(
                             ) {
                                 discovered.forEach { addr ->
                                     AssistChip(
-                                        onClick = { onConfigChange(config.copy(pinnedLeftPodMac = addr)) },
-                                        label = { Text("Pin $addr", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                                        onClick = { onConfigChange(config.copy(pinnedRightPodMac = addr)) },
+                                        label = { Text("Pin R $addr", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
                                     )
+                                    if (config.podAssignment == PodAssignment.BOTH_CONTROLLERS) {
+                                        AssistChip(
+                                            onClick = { onConfigChange(config.copy(pinnedLeftPodMac = addr)) },
+                                            label = { Text("Pin L $addr", fontFamily = FontFamily.Monospace, fontSize = 11.sp) }
+                                        )
+                                    }
                                 }
                             }
                         }

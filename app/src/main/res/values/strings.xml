@@ -1,4 +1,4 @@
 <resources>
     <string name="app_name">ClickControl</string>
-    <string name="accessibility_service_description">ClickControl accessibility service for controller actions in AnkiDroid, MyWhoosh, and other apps, including configured screen taps and keyboard input.</string>
+    <string name="accessibility_service_description">ClickControl accessibility service for controller actions in AnkiDroid, MyWhoosh, and other apps, including configured screen taps.</string>
 </resources>

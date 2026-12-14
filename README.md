@@ -7,7 +7,7 @@
   <a href="#release-channels--platform-status">Releases &amp; Platform Status</a> ·
   <a href="docs/SETUP.md">Setup</a> ·
   <a href="docs/DEVELOPMENT.md">Build and contribute</a> ·
-  <a href="https://github.com/thies2005/AnkiMywhooshControl/releases">Downloads</a>
+  <a href="https://github.com/thies2005/ClickControl/releases">Downloads</a>
 </p>
 
 ClickControl routes Zwift Click controller buttons to **MyWhoosh** (OpenBikeControl), **Anki everywhere** (Anki Desktop, AnkiDroid, and AnkiWeb), **Presentations**, and **Document Scrolling**. It pairs a pure-Kotlin shared core (`:core`) with strictly platform-appropriate Desktop and Android apps. Android requires Android 10 (API 29) or later.
@@ -21,7 +21,7 @@ ClickControl routes Zwift Click controller buttons to **MyWhoosh** (OpenBikeCont
 | **Windows (`x64`)** | **Untested** | `.msi`, `-setup.exe`, portable `.zip` (automated CI build) |
 | **macOS (`Apple Silicon arm64`)** | **Untested** | Ad-hoc signed `.dmg` & `.zip` (automated CI build) |
 
-- **Recommended release**: **ClickControl 0.1.0 Beta** is pinned as the **Latest** release at the top of [GitHub Releases](https://github.com/thies2005/AnkiMywhooshControl/releases). Numbered releases (e.g. `0.2.0`) are published only on explicit release requests.
+- **Recommended release**: **ClickControl 0.1.0 Beta** is pinned as the **Latest** release at the top of [GitHub Releases](https://github.com/thies2005/ClickControl/releases). Numbered releases (e.g. `0.2.0`) are published only on explicit release requests.
 - **Automatic development builds**: Every push to `main` automatically publishes a new unified **Dev Build** pre-release containing all platforms without replacing the pinned Latest release.
 
 ## Platform separation at a glance
@@ -71,7 +71,7 @@ ClickControl never exposes options that do not belong on your device:
 
 ## Get started
 
-1. Download the **0.1.0 Beta** release from [GitHub Releases](https://github.com/thies2005/AnkiMywhooshControl/releases), or [build from source](docs/DEVELOPMENT.md). Enable Bluetooth and wake your Zwift Click controller.
+1. Download the **0.1.0 Beta** release from [GitHub Releases](https://github.com/thies2005/ClickControl/releases), or [build from source](docs/DEVELOPMENT.md). Enable Bluetooth and wake your Zwift Click controller.
 2. ClickControl starts with the Right lettered controller (`Y / B / Z / A / +`). Enable **Two-Controller Mode** in **Settings** to use the Left 4-Arrow controller too (the Left controller needs a Zwift unlock about every 24 hours or short automatic refreshes).
 3. Pick a starter profile on **Control**, or tap **+ New Custom Profile** / **New from template** in **Presets** to customize every Press and Hold action.
 4. For **Anki Desktop**: run Anki with AnkiConnect (`127.0.0.1:8765` locally, or your laptop's LAN IPv4 address from Android). For **AnkiWeb**: keep `ankiweb.net` active in your browser (Undo is unavailable on AnkiWeb).

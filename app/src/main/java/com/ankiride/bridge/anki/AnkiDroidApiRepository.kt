@@ -2,6 +2,7 @@ package com.ankiride.bridge.anki
 
 import android.content.ContentResolver
 import android.content.ContentValues
+import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import org.json.JSONArray
@@ -25,16 +26,32 @@ internal data class StudyCard(
 }
 
 internal class AnkiDroidApiRepository(private val provider: AnkiDroidProvider) {
-    constructor(resolver: ContentResolver) : this(object : AnkiDroidProvider {
-        override fun query(path: String, columns: Array<String>, selection: String?, args: Array<String>?): Cursor? =
-            resolver.query(uri(path), columns, selection, args, null)
+    constructor(context: Context) : this(object : AnkiDroidProvider {
+        private val appContext = context.applicationContext ?: context
+        private val resolver: ContentResolver = appContext.contentResolver
 
-        override fun update(path: String, values: Map<String, Number>): Int =
-            resolver.update(uri(path), ContentValues().apply {
+        private fun verifyProviderPackage() {
+            val providerPkg = appContext.packageManager
+                ?.resolveContentProvider(PROVIDER_AUTHORITY, 0)
+                ?.packageName
+            if (!AnkiAccessibilityBridge.isAnkiPackage(providerPkg)) {
+                throw SecurityException("Untrusted AnkiDroid content provider package: ${providerPkg ?: "none"}")
+            }
+        }
+
+        override fun query(path: String, columns: Array<String>, selection: String?, args: Array<String>?): Cursor? {
+            verifyProviderPackage()
+            return resolver.query(uri(path), columns, selection, args, null)
+        }
+
+        override fun update(path: String, values: Map<String, Number>): Int {
+            verifyProviderPackage()
+            return resolver.update(uri(path), ContentValues().apply {
                 values.forEach { (key, value) ->
                     if (value is Int) put(key, value) else put(key, value.toLong())
                 }
             }, null, null)
+        }
     })
 
     fun decks(): List<AnkiDeckReviewInfo> =
@@ -92,8 +109,9 @@ internal class AnkiDroidApiRepository(private val provider: AnkiDroidProvider) {
 
     companion object {
         const val PACKAGE = "com.ichi2.anki"
+        const val PROVIDER_AUTHORITY = "$PACKAGE.flashcards"
         const val PERMISSION = "$PACKAGE.permission.READ_WRITE_DATABASE"
-        private fun uri(path: String): Uri = Uri.parse("content://$PACKAGE.flashcards/$path")
+        private fun uri(path: String): Uri = Uri.parse("content://$PROVIDER_AUTHORITY/$path")
     }
 }
 
