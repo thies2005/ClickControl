@@ -262,7 +262,9 @@ class OpenBikeControlServer(
             sessions.clear()
             publishClientCountLocked()
         }
-        runCatching { portPublisher.unpublish() }
+        synchronized(publishLock) {
+            runCatching { portPublisher.unpublish() }
+        }
         leftover.forEach { runCatching { it.socket.close() } }
         runCatching { socket?.close() }
     }
@@ -798,7 +800,9 @@ class OpenBikeControlServer(
             sessions.clear()
             publishClientCountLocked()
         }
-        runCatching { portPublisher.unpublish() }
+        synchronized(publishLock) {
+            runCatching { portPublisher.unpublish() }
+        }
         leftover.forEach { runCatching { it.socket.close() } }
     }
 

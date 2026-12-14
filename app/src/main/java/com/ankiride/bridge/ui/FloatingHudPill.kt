@@ -38,6 +38,9 @@ object FloatingHudPill {
 
     private var pillContainer: View? = null
     private var statusTextView: TextView? = null
+    private var lastBleState: BleConnectionState = BleConnectionState.DISCONNECTED
+    private var lastPresetName: String = "Default"
+    private var lastAnkiTarget: AnkiTarget = AnkiTarget.ANKIDROID
     private var lastActionLabel: String = "Ready"
 
     @Volatile private var cachedDueTotal: Int = 0
@@ -263,6 +266,10 @@ object FloatingHudPill {
         ankiTarget: AnkiTarget,
         actionLabel: String
     ) {
+        lastBleState = bleState
+        lastPresetName = presetName
+        lastAnkiTarget = ankiTarget
+        lastActionLabel = actionLabel
         renderStatusText(bleState, presetName, ankiTarget, actionLabel, cachedDueTotal)
         if (ankiTarget != AnkiTarget.ANKIDROID) return
         val nowMs = SystemClock.elapsedRealtime()
@@ -282,7 +289,7 @@ object FloatingHudPill {
                     lastDueQueryMs = SystemClock.elapsedRealtime()
                     mainHandler.post {
                         if (pillContainer != null) {
-                            renderStatusText(bleState, presetName, ankiTarget, actionLabel, total)
+                            renderStatusText(lastBleState, lastPresetName, lastAnkiTarget, lastActionLabel, total)
                         }
                     }
                 } finally {

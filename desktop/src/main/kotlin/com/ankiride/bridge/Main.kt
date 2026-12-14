@@ -376,10 +376,13 @@ private fun showDesktop(instance: DesktopInstance, startMinimizedArg: Boolean = 
             }
             bleController.disconnect()
             actionRouter.releaseAllHolds()
-            lastBindLocalhostOnly = null
+            desiredOpenBikeTarget = null
             scope.launch(Dispatchers.IO) {
                 openBikeLifecycleMutex.withLock {
-                    openBikeClient.stopServer()
+                    if (desiredOpenBikeTarget == null) {
+                        openBikeClient.stopServer()
+                        appliedOpenBikeTarget = null
+                    }
                 }
             }
         }

@@ -220,7 +220,7 @@ internal class DesktopTrayController(
                     writer.flush()
                 }
 
-                var line: String?
+                var line: String? = null
                 while (!closed && reader.readLine().also { line = it } != null) {
                     val cmd = line?.trim().orEmpty()
                     if (cmd.startsWith("ACTION ")) {
