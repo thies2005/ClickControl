@@ -27,7 +27,7 @@ grep -q 'cleartextTrafficPermitted="false"' app/src/main/res/xml/network_securit
 echo "=== [RG-4 & RG-5] Checking FloatingHudPill, FeedbackCueManager & Platform UI Separation ==="
 test -f app/src/main/java/com/ankiride/bridge/ui/FloatingHudPill.kt
 test -f app/src/main/java/com/ankiride/bridge/service/FeedbackCueManager.kt
-grep -q "AndroidSystemSection" app/src/main/java/com/ankiride/bridge/ui/MainActivity.kt
+grep -q "ExpressiveSection" app/src/main/java/com/ankiride/bridge/ui/MainActivity.kt
 grep -q "AdwPreferencesGroup" desktop/src/main/kotlin/com/ankiride/bridge/ui/DesktopAppUi.kt
 
 echo "=== [RG-6] Running Full Unit Test Suite ==="
