@@ -24,7 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -317,19 +320,45 @@ private fun ControllerButtonNode(
         },
         label = "btnContainer"
     )
+    val pressedContentColor = if (accentColor.luminance() > 0.20f) Color(0xFF0B0F19) else Color.White
     val contentColor by animateColorAsState(
         targetValue = when {
-            pressed -> Color.White
+            pressed -> pressedContentColor
             selected -> MaterialTheme.colorScheme.onPrimaryContainer
             else -> MaterialTheme.colorScheme.onSurface
         },
         label = "btnContent"
     )
+    val isLightContainer = containerColor.luminance() > 0.5f
+    val glyphColor = when {
+        pressed -> contentColor
+        button.badgeColorHex != 0xFF0F172A -> if (isLightContainer && accentColor.luminance() > 0.18f) {
+            Color(
+                red = accentColor.red * 0.52f,
+                green = accentColor.green * 0.52f,
+                blue = accentColor.blue * 0.52f,
+                alpha = 1f
+            )
+        } else {
+            accentColor
+        }
+        else -> contentColor
+    }
     val borderColor = when {
         pressed -> accentColor
         selected -> MaterialTheme.colorScheme.primary
-        button.badgeColorHex != 0xFF0F172A -> accentColor.copy(alpha = 0.7f)
+        button.badgeColorHex != 0xFF0F172A -> glyphColor.copy(alpha = 0.7f)
         else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val buttonDescription = buildString {
+        append(button.friendlyName())
+        append(", tap: ")
+        append(actionText)
+        if (holdText != null) {
+            append(", hold: ")
+            append(holdText)
+        }
+        if (selected) append(", selected")
     }
 
     Surface(
@@ -340,6 +369,7 @@ private fun ControllerButtonNode(
         modifier = Modifier
             .size(size)
             .scale(scale)
+            .semantics { contentDescription = buttonDescription }
     ) {
         Column(
             modifier = Modifier
@@ -350,7 +380,7 @@ private fun ControllerButtonNode(
         ) {
             Text(
                 text = glyph,
-                color = if (!pressed && button.badgeColorHex != 0xFF0F172A) accentColor else contentColor,
+                color = glyphColor,
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 lineHeight = 18.sp
@@ -366,7 +396,7 @@ private fun ControllerButtonNode(
             if (holdText != null) {
                 Text(
                     text = "⏱ $holdText",
-                    color = if (pressed) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (pressed) contentColor.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 9.sp,
                     lineHeight = 11.sp,
                     maxLines = 1,
@@ -409,6 +439,17 @@ private fun ControllerPillButtonNode(
         label = "pillContent"
     )
 
+    val pillDescription = buildString {
+        append(title)
+        append(", tap: ")
+        append(actionText)
+        if (holdText != null) {
+            append(", hold: ")
+            append(holdText)
+        }
+        if (selected) append(", selected")
+    }
+
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(999.dp),
@@ -421,6 +462,7 @@ private fun ControllerPillButtonNode(
             .fillMaxWidth()
             .heightIn(min = 56.dp)
             .scale(scale)
+            .semantics { contentDescription = pillDescription }
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -861,7 +903,7 @@ fun ControllerPresetScreen(
     val displayPreset = activePreset.copy(bindings = activePreset.bindings.mapValues { (key, _) ->
         PresetStore.effectiveAction(activePreset, key, config)
     })
-    var showLeftPod by remember(twoControllers, bleState) {
+    var showLeftPod by remember(twoControllers) {
         mutableStateOf(twoControllers && bleState == BleConnectionState.CONNECTED_LEFT_ONLY)
     }
     var selectedButton by remember { mutableStateOf<ClickButton?>(null) }

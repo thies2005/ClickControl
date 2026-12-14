@@ -5,7 +5,6 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
-import android.view.accessibility.AccessibilityWindowInfo
 import com.ankiride.bridge.service.externalApplicationWindow
 import com.ankiride.bridge.core.AnkiAction
 import com.ankiride.bridge.core.DiagnosticLogger
@@ -16,6 +15,13 @@ class AnkiAccessibilityBridge {
     companion object {
         const val ANKI_PACKAGE = "com.ichi2.anki"
         const val FLIP_TO_GRADE_GUARD_MS = 350L
+
+        val ALLOWED_ANKI_PACKAGES: Set<String> = setOf(
+            "com.ichi2.anki",
+            "com.ichi2.anki.A",
+            "com.ichi2.anki.B",
+            "com.ichi2.anki.debug"
+        )
 
         val SHOW_ANSWER_IDS = listOf(
             "com.ichi2.anki:id/show_answer",
@@ -37,8 +43,51 @@ class AnkiAccessibilityBridge {
         val UNDO_TEXTS = listOf("Undo", "Rückgängig")
         val BURY_TEXTS = listOf("Bury card", "Bury", "Karte zurückstellen", "Zurückstellen")
 
-        private fun isAnkiPackage(pkg: String?): Boolean =
-            pkg != null && (pkg == ANKI_PACKAGE || pkg.startsWith("$ANKI_PACKAGE."))
+        private val REVIEWER_MARKER_IDS = listOf(
+            "flashcard_frame",
+            "flashcard_layout",
+            "answer_options_layout",
+            "bottom_area_layout",
+            "flashcard_border",
+            "webview_container",
+            "show_answer",
+            "flashcard_layout_flip",
+            "flip_card",
+            "again_button",
+            "flashcard_layout_ease1",
+            "good_button",
+            "flashcard_layout_ease3"
+        )
+
+        private val NON_REVIEWER_MARKER_IDS = listOf(
+            "deck_picker_view",
+            "files",
+            "fab_main",
+            "settings_container",
+            "recycler_view"
+        )
+
+        internal fun isAnkiPackage(pkg: String?): Boolean =
+            pkg != null && pkg in ALLOWED_ANKI_PACKAGES
+
+        internal fun isReviewerWindow(root: AccessibilityNodeInfo?): Boolean {
+            if (root == null) return false
+            val pkg = root.packageName?.toString() ?: return false
+            if (!isAnkiPackage(pkg)) return false
+            for (idSuffix in NON_REVIEWER_MARKER_IDS) {
+                val nonReviewerNodes = root.findAccessibilityNodeInfosByViewId("$pkg:id/$idSuffix")
+                if (!nonReviewerNodes.isNullOrEmpty() && nonReviewerNodes.any { it.isVisibleToUser }) {
+                    return false
+                }
+            }
+            for (idSuffix in REVIEWER_MARKER_IDS) {
+                val reviewerNodes = root.findAccessibilityNodeInfosByViewId("$pkg:id/$idSuffix")
+                if (!reviewerNodes.isNullOrEmpty() && reviewerNodes.any { it.isVisibleToUser }) {
+                    return true
+                }
+            }
+            return false
+        }
 
         fun dumpInteractiveWindowsToLog(service: AccessibilityService?) {
             if (service == null) {
@@ -72,11 +121,22 @@ class AnkiAccessibilityBridge {
 
         if (findAndClickButton(target.root, action, nowMs, target.bounds.toRect())) return true
 
-        if (action != AnkiAction.UNDO && action != AnkiAction.BURY &&
-            (nowMs - lastFlipTimestampMs) >= FLIP_TO_GRADE_GUARD_MS &&
-            service.externalApplicationWindow(::isAnkiPackage)?.let { it.id == target.id && it.bounds == target.bounds } == true
-        ) {
-            return dispatchBottomBarColumnTap(service, target.bounds.toRect(), action)
+        if (action != AnkiAction.UNDO && action != AnkiAction.BURY) {
+            if ((nowMs - lastFlipTimestampMs) < FLIP_TO_GRADE_GUARD_MS) {
+                DiagnosticLogger.warn(LogCategory.ANKI, "Bounce Guard (350ms) blocked fallback tap for $action")
+                return false
+            }
+            if (!isReviewerWindow(target.root)) {
+                DiagnosticLogger.warn(LogCategory.ANKI, "Skipping fallback tap for $action: active AnkiDroid window is not Reviewer")
+                return false
+            }
+            if (service.externalApplicationWindow(::isAnkiPackage)?.let { it.id == target.id && it.bounds == target.bounds } == true) {
+                val dispatched = dispatchBottomBarColumnTap(service, target.bounds.toRect(), action)
+                if (dispatched) {
+                    lastFlipTimestampMs = nowMs
+                }
+                return dispatched
+            }
         }
         DiagnosticLogger.warn(LogCategory.ANKI, "Action $action could not find matching AnkiDroid button")
         return false

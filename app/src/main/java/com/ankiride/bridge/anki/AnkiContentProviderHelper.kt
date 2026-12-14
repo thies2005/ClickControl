@@ -26,7 +26,7 @@ object AnkiContentProviderHelper {
 
     fun queryReviewInfo(context: Context, targetDeckName: String? = null): List<AnkiDeckReviewInfo> =
         try {
-            AnkiDroidApiRepository(context.contentResolver).decks()
+            AnkiDroidApiRepository(context).decks()
                 .filter { targetDeckName == null || it.deckName == targetDeckName }
         } catch (e: Exception) {
             Log.w(TAG, "Error querying AnkiDroid deck counts", e)

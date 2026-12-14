@@ -17,6 +17,7 @@ object ButtonMappingStore {
     private const val KEY_UBUNTU_HOST = "ubuntu_ankiconnect_host"
     private const val KEY_UBUNTU_PORT = "ubuntu_ankiconnect_port"
     private const val KEY_OPENBIKE_PORT = "open_bike_server_port"
+    private const val KEY_LEFT_POD_AUTO_RECONNECT = "left_pod_auto_reconnect_sec"
     private const val KEY_RIGHT_POD_IDLE_REBOOT = "right_pod_idle_reboot_sec"
     private const val KEY_TOUCH_FALLBACK = "touch_fallback"
     private const val KEY_THEME_MODE = "theme_mode"
@@ -58,6 +59,7 @@ object ButtonMappingStore {
             ankiDroidDeliveryMode = AnkiDroidDeliveryMode.entries.firstOrNull {
                 it.name == prefs.getString("anki_droid_delivery_mode", null)
             } ?: AnkiDroidDeliveryMode.ACCESSIBILITY_APP,
+            leftPodAutoReconnectSec = prefs.getInt(KEY_LEFT_POD_AUTO_RECONNECT, 55).coerceAtLeast(0),
             rightPodIdleRebootSec = prefs.getInt(
                 KEY_RIGHT_POD_IDLE_REBOOT,
                 com.ankiride.bridge.ble.PodKeepAlivePolicy.RIGHT_POD_IDLE_REBOOT_DEFAULT_SEC
@@ -97,6 +99,7 @@ object ButtonMappingStore {
             .putInt(KEY_UBUNTU_PORT, config.ubuntuAnkiConnectPort)
             .putInt(KEY_OPENBIKE_PORT, config.openBikeServerPort)
             .putString("anki_droid_delivery_mode", config.ankiDroidDeliveryMode.name)
+            .putInt(KEY_LEFT_POD_AUTO_RECONNECT, config.leftPodAutoReconnectSec.coerceAtLeast(0))
             .putInt(KEY_RIGHT_POD_IDLE_REBOOT, config.rightPodIdleRebootSec.coerceAtLeast(0))
             .putBoolean(KEY_TOUCH_FALLBACK, config.useMyShiftTouchFallbackWhenNoClient)
             .putString(KEY_THEME_MODE, config.themeMode.name)

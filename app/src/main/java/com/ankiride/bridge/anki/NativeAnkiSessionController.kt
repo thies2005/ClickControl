@@ -31,7 +31,7 @@ internal object NativeAnkiSessionController {
     private var flippedAt = 0L
 
     fun attach(context: Context) {
-        repository = AnkiDroidApiRepository(context.applicationContext.contentResolver)
+        repository = AnkiDroidApiRepository(context.applicationContext)
         refresh()
     }
 

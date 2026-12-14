@@ -1,6 +1,8 @@
 package com.ankiride.bridge.service
 
 import android.accessibilityservice.AccessibilityService
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
@@ -90,7 +92,8 @@ internal data class ExternalWindow(
     val bounds: WindowBounds,
     val layer: Int,
     val focused: Boolean,
-    val root: AccessibilityNodeInfo? = null
+    val root: AccessibilityNodeInfo? = null,
+    val isApplication: Boolean = true
 )
 
 internal data class WindowBounds(val left: Int, val top: Int, val right: Int, val bottom: Int) {
@@ -108,18 +111,18 @@ internal data class WindowBounds(val left: Int, val top: Int, val right: Int, va
 internal fun isMyWhooshWindow(packageName: String?): Boolean =
     packageName?.startsWith("com.mywhoosh.") == true
 
-/** Only use identifiable application windows that do not overlap the riding surface. */
+/** Only use identifiable application windows that are not occluded by MyWhoosh or higher-layer windows/overlays. */
 internal fun selectExternalWindow(
     windows: List<ExternalWindow>,
     accepts: (String) -> Boolean
 ): ExternalWindow? = windows.asSequence()
     .filter { window ->
         val pkg = window.packageName
-        pkg != null && !isMyWhooshWindow(pkg) && accepts(pkg) && !window.bounds.isEmpty &&
+        window.isApplication && pkg != null && !isMyWhooshWindow(pkg) && accepts(pkg) && !window.bounds.isEmpty &&
             windows.none { other ->
                 other.id != window.id && !other.bounds.isEmpty &&
                     (isMyWhooshWindow(other.packageName) ||
-                        (other.layer > window.layer && other.packageName != window.packageName)) &&
+                        (other.layer > window.layer && (!other.isApplication || other.packageName != window.packageName))) &&
                     other.bounds.intersects(window.bounds)
             }
     }
@@ -128,17 +131,36 @@ internal fun selectExternalWindow(
 
 internal fun AccessibilityService.applicationWindows(): List<ExternalWindow> =
     windows.orEmpty()
-        .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-        .map { window ->
+        .mapNotNull { window ->
+            // System bars (edge-to-edge on Android 15+) and split-screen dividers are expected chrome, not occluding overlays.
+            if (window.type == AccessibilityWindowInfo.TYPE_SYSTEM ||
+                window.type == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER
+            ) {
+                return@mapNotNull null
+            }
             val root = window.root
+            val pkg = root?.packageName?.toString()
+            // Ignore our own accessibility overlay (e.g., FloatingHudPill) even when root is null so it does not self-occlude.
+            if (window.type == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY && (pkg == null || pkg == packageName)) {
+                return@mapNotNull null
+            }
             val bounds = WindowBounds(Rect().also(window::getBoundsInScreen))
-            ExternalWindow(window.id, root?.packageName?.toString(), bounds, window.layer,
-                window.isActive || window.isFocused, root)
+            ExternalWindow(
+                id = window.id,
+                packageName = pkg,
+                bounds = bounds,
+                layer = window.layer,
+                focused = window.isActive || window.isFocused,
+                root = root,
+                isApplication = window.type == AccessibilityWindowInfo.TYPE_APPLICATION
+            )
         }
 
 internal fun AccessibilityService.externalApplicationWindow(accepts: (String) -> Boolean): ExternalWindow? {
+    val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+    if (keyguard?.isKeyguardLocked == true) return null
     val windows = applicationWindows()
-    if (windows.isNotEmpty()) return selectExternalWindow(windows, accepts)
+    if (windows.any { it.isApplication }) return selectExternalWindow(windows, accepts)
     val root = rootInActiveWindow ?: return null
     val pkg = root.packageName?.toString() ?: return null
     if (isMyWhooshWindow(pkg) || !accepts(pkg)) return null

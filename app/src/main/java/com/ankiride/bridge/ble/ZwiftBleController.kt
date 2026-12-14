@@ -50,6 +50,8 @@ class ZwiftBleController(
 
         private const val WATCHDOG_POLL_MS = 500L
         private const val RIGHT_POD_IDLE_POLL_MS = 1_000L
+        private const val MAX_ADVERT_ENTRIES = 128
+        private const val MAX_DEVICE_NAME_LOG_LEN = 40
 
         private val _discoveredAddresses = MutableStateFlow<List<String>>(emptyList())
         val discoveredAddresses: StateFlow<List<String>> = _discoveredAddresses.asStateFlow()
@@ -158,7 +160,7 @@ class ZwiftBleController(
             }
             if (activeGatts.containsKey(address)) return
             val now = SystemClock.elapsedRealtime()
-            val previousAdvert = advertLastMs.put(address, now)
+            val previousAdvert = recordAdvertisement(address, now)
             reconnectGates[address]?.let { gate ->
                 val cameBack = previousAdvert != null && now - previousAdvert >= PodKeepAlivePolicy.AWAY_MS
                 if (now < gate.untilMs && !(gate.untilBack && cameBack)) return
@@ -176,14 +178,16 @@ class ZwiftBleController(
             if (podType != null) podTypes[address] = podType else podTypes.remove(address)
             val isLeftPod = side == PodSelectionPolicy.Side.LEFT
 
+            val safeName = sanitizeBleDeviceName(try { device.name } catch (_: SecurityException) { null })
             DiagnosticLogger.info(
                 LogCategory.BLE,
-                "Discovered Zwift controller: name=${device.name ?: "Zwift Click"}, mac=$address, pod=${ZwiftPods.label(podType)}, rssi=${result.rssi}dBm"
+                "Discovered Zwift controller: name=$safeName, mac=$address, pod=${ZwiftPods.label(podType)}, rssi=${result.rssi}dBm"
             )
             connectToDevice(device, isLeftPod, podType)
         }
 
         override fun onScanFailed(errorCode: Int) {
+            isScanning = false
             DiagnosticLogger.error(LogCategory.BLE, "Bluetooth scan failed (errorCode=$errorCode) — toggle Bluetooth or restart ClickControl")
             _connectionState.value = BleConnectionState.ERROR
         }
@@ -214,15 +218,42 @@ class ZwiftBleController(
         }
     }
 
+    private fun recordAdvertisement(address: String, nowMs: Long): Long? {
+        if (!advertLastMs.containsKey(address) && advertLastMs.size >= MAX_ADVERT_ENTRIES) {
+            val oldestKey = advertLastMs.entries.minByOrNull { it.value }?.key
+            if (oldestKey != null) advertLastMs.remove(oldestKey)
+        }
+        return advertLastMs.put(address, nowMs)
+    }
+
+    private fun sanitizeBleDeviceName(rawName: String?): String {
+        if (rawName.isNullOrBlank()) return "Zwift Click"
+        val cleaned = rawName.replace(Regex("[\\p{Cntrl}\\r\\n]+"), " ").trim()
+        return if (cleaned.isEmpty()) "Zwift Click" else cleaned.take(MAX_DEVICE_NAME_LOG_LEN)
+    }
+
+    private fun closeFailedGatt(address: String, gatt: BluetoothGatt?) {
+        if (gatt != null) {
+            try {
+                gatt.disconnect()
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+            }
+        }
+        onPodLinkClosed(address, gatt)
+    }
+
     override fun startScanAndConnect(config: AppConfiguration) {
         currentConfig = config
         if (bluetoothAdapter == null || !bluetoothAdapter.isEnabled) {
+            isScanning = false
             DiagnosticLogger.error(LogCategory.BLE, "Bluetooth is turned off — enable Bluetooth on your phone to connect your controller")
             _connectionState.value = BleConnectionState.ERROR
             return
         }
 
         val scanner = bluetoothAdapter.bluetoothLeScanner ?: run {
+            isScanning = false
             DiagnosticLogger.error(LogCategory.BLE, "Bluetooth LE scanner unavailable — turn Bluetooth off and back on")
             _connectionState.value = BleConnectionState.ERROR
             return
@@ -244,7 +275,15 @@ class ZwiftBleController(
         isScanning = true
         reconnectGates.clear()
         startTicker()
-        scanner.startScan(filters, settings, scanCallback)
+        try {
+            scanner.startScan(filters, settings, scanCallback)
+        } catch (e: SecurityException) {
+            isScanning = false
+            tickerJob?.cancel()
+            tickerJob = null
+            DiagnosticLogger.error(LogCategory.BLE, "Missing Bluetooth scan permission: ${e.message}")
+            _connectionState.value = BleConnectionState.ERROR
+        }
     }
 
     private fun startTicker() {
@@ -292,6 +331,11 @@ class ZwiftBleController(
             } else {
                 device.connectGatt(context, false, callback)
             }
+        } catch (e: SecurityException) {
+            synchronized(gattLock) { pendingConnects.remove(address, attempt) }
+            DiagnosticLogger.error(LogCategory.BLE, "Missing Bluetooth connect permission for $address: ${e.message}")
+            _connectionState.value = BleConnectionState.ERROR
+            return
         } catch (e: Exception) {
             synchronized(gattLock) { pendingConnects.remove(address, attempt) }
             throw e
@@ -360,6 +404,8 @@ class ZwiftBleController(
         override fun onServicesDiscovered(gatt: BluetoothGatt?, status: Int) {
             if (gatt == null || !isLiveClient(device.address, attempt, gatt)) return
             if (status != BluetoothGatt.GATT_SUCCESS) {
+                DiagnosticLogger.error(LogCategory.BLE, "Service discovery failed (status=$status) on ${device.address}")
+                closeFailedGatt(device.address, gatt)
                 _connectionState.value = BleConnectionState.ERROR
                 return
             }
@@ -367,6 +413,7 @@ class ZwiftBleController(
                 ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
                 ?: run {
                     DiagnosticLogger.error(LogCategory.BLE, "Zwift GATT service missing on ${device.address}")
+                    closeFailedGatt(device.address, gatt)
                     _connectionState.value = BleConnectionState.ERROR
                     return
                 }
@@ -420,7 +467,10 @@ class ZwiftBleController(
             }
             val service = gatt.getService(ZWIFT_FC82_SERVICE_UUID)
                 ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
-                ?: return
+                ?: run {
+                    closeFailedGatt(device.address, gatt)
+                    return
+                }
             processNextCccdOrHandshake(gatt, service, device.address)
         }
 
@@ -448,7 +498,10 @@ class ZwiftBleController(
                 rideOnRetried[device.address] = true
                 val service = gatt.getService(ZWIFT_FC82_SERVICE_UUID)
                     ?: gatt.getService(ZWIFT_LEGACY_SERVICE_UUID)
-                    ?: return
+                    ?: run {
+                        closeFailedGatt(device.address, gatt)
+                        return
+                    }
                 DiagnosticLogger.warn(
                     LogCategory.BLE,
                     "'RideOn' write failed (status=$status) on ${device.address}; retrying with alternate write type"
@@ -456,6 +509,7 @@ class ZwiftBleController(
                 writeRideOnHandshake(gatt, service, preferNoResponse = true)
             } else {
                 DiagnosticLogger.error(LogCategory.BLE, "'RideOn' handshake failed (status=$status) on ${device.address}")
+                closeFailedGatt(device.address, gatt)
             }
         }
 
@@ -592,7 +646,11 @@ class ZwiftBleController(
         service: BluetoothGattService,
         preferNoResponse: Boolean = false
     ) {
-        val controlChar = service.getCharacteristic(CONTROL_POINT_CHAR_UUID) ?: return
+        val controlChar = service.getCharacteristic(CONTROL_POINT_CHAR_UUID) ?: run {
+            DiagnosticLogger.error(LogCategory.BLE, "Control point characteristic missing on ${gatt.device.address}")
+            closeFailedGatt(gatt.device.address, gatt)
+            return
+        }
         val supportsWrite = (controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE) != 0
         val supportsNoResp = (controlChar.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
         val writeType = when {
@@ -845,8 +903,14 @@ class ZwiftBleController(
         _controllerNotice.value = null
         tickerJob?.cancel()
         tickerJob = null
-        if (isScanning && bluetoothAdapter?.isEnabled == true) {
-            bluetoothAdapter.bluetoothLeScanner?.stopScan(scanCallback)
+        if (isScanning) {
+            if (bluetoothAdapter?.isEnabled == true) {
+                try {
+                    bluetoothAdapter.bluetoothLeScanner?.stopScan(scanCallback)
+                } catch (_: SecurityException) {
+                } catch (_: Exception) {
+                }
+            }
             isScanning = false
         }
         val clients = synchronized(gattLock) {
@@ -856,8 +920,16 @@ class ZwiftBleController(
             live
         }
         clients.forEach {
-            it.disconnect()
-            it.close()
+            try {
+                it.disconnect()
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+            }
+            try {
+                it.close()
+            } catch (_: SecurityException) {
+            } catch (_: Exception) {
+            }
         }
         connectedPods.clear()
         podActiveMasks.clear()

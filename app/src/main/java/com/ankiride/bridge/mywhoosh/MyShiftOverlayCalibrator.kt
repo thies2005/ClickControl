@@ -2,8 +2,10 @@ package com.ankiride.bridge.mywhoosh
 
 import android.accessibilityservice.AccessibilityService
 import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -17,6 +19,24 @@ object MyShiftOverlayCalibrator {
     private const val PREFS_CALIBRATION = "myshift_calibration_profiles"
     private var overlayView: View? = null
     private var windowManager: WindowManager? = null
+
+    private fun isDeviceLocked(context: Context): Boolean {
+        val km = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager ?: return false
+        return km.isKeyguardLocked
+    }
+
+    private fun referenceBounds(service: AccessibilityService): Rect {
+        val myWhooshWindow = service.windows?.firstOrNull {
+            it.root?.packageName?.toString() == MyShiftGestureFallback.MYWHOOSH_PACKAGE
+        }
+        if (myWhooshWindow != null) {
+            val bounds = Rect()
+            myWhooshWindow.getBoundsInScreen(bounds)
+            if (!bounds.isEmpty) return bounds
+        }
+        val dm = service.resources.displayMetrics
+        return Rect(0, 0, dm.widthPixels.coerceAtLeast(1), dm.heightPixels.coerceAtLeast(1))
+    }
 
     fun profilePrefix(context: Context): String {
         val dm = context.resources.displayMetrics
@@ -48,6 +68,10 @@ object MyShiftOverlayCalibrator {
         downX: Float,
         downY: Float
     ) {
+        if (isDeviceLocked(context)) {
+            DiagnosticLogger.warn(LogCategory.MYWHOOSH, "Ignored calibration save while device is locked")
+            return
+        }
         val prefs = context.getSharedPreferences(PREFS_CALIBRATION, Context.MODE_PRIVATE)
         val prefix = profilePrefix(context)
         prefs.edit()
@@ -59,6 +83,10 @@ object MyShiftOverlayCalibrator {
     }
 
     fun showCalibrationOverlay(service: AccessibilityService) {
+        if (isDeviceLocked(service)) {
+            DiagnosticLogger.warn(LogCategory.MYWHOOSH, "Cannot show calibrator overlay while device is locked")
+            return
+        }
         val coords = loadCalibratedCoordinates(service)
         showOverlay(
             service = service,
@@ -81,6 +109,10 @@ object MyShiftOverlayCalibrator {
         initialDownY: Float = 0.85f,
         onCoordinatesChanged: ((upX: Float, upY: Float, downX: Float, downY: Float) -> Unit)? = null
     ) {
+        if (isDeviceLocked(service)) {
+            DiagnosticLogger.warn(LogCategory.MYWHOOSH, "Cannot show calibrator overlay while device is locked")
+            return
+        }
         if (overlayView != null) return
 
         val wm = service.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
@@ -142,11 +174,12 @@ object MyShiftOverlayCalibrator {
         }
 
         fun positionView(v: View, normX: Float, normY: Float) {
-            val widthPx = if (root.width > 0) root.width else service.resources.displayMetrics.widthPixels
-            val heightPx = if (root.height > 0) root.height else service.resources.displayMetrics.heightPixels
+            val bounds = referenceBounds(service)
             val halfW = if (v.width > 0) v.width / 2f else 50f
             val halfH = if (v.height > 0) v.height / 2f else 50f
-            clampPosition(v, (widthPx * normX) - halfW, (heightPx * normY) - halfH)
+            val screenX = bounds.left + (bounds.width() * normX)
+            val screenY = bounds.top + (bounds.height() * normY)
+            clampPosition(v, screenX - halfW, screenY - halfH)
         }
 
         root.addView(upTarget, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT))
@@ -182,6 +215,7 @@ object MyShiftOverlayCalibrator {
             var dX = 0f
             var dY = 0f
             override fun onTouch(view: View, event: MotionEvent): Boolean {
+                if (isDeviceLocked(service)) return true
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         dX = view.x - event.rawX
@@ -189,9 +223,11 @@ object MyShiftOverlayCalibrator {
                     }
                     MotionEvent.ACTION_MOVE -> {
                         clampPosition(view, event.rawX + dX, event.rawY + dY)
-                        val displayMetrics = service.resources.displayMetrics
-                        curUpX = ((view.x + (view.width / 2f)) / displayMetrics.widthPixels).coerceIn(0f, 1f)
-                        curUpY = ((view.y + (view.height / 2f)) / displayMetrics.heightPixels).coerceIn(0f, 1f)
+                        val bounds = referenceBounds(service)
+                        val centerX = view.x + (view.width / 2f)
+                        val centerY = view.y + (view.height / 2f)
+                        curUpX = ((centerX - bounds.left) / bounds.width().coerceAtLeast(1)).coerceIn(0f, 1f)
+                        curUpY = ((centerY - bounds.top) / bounds.height().coerceAtLeast(1)).coerceIn(0f, 1f)
                         onCoordinatesChanged?.invoke(curUpX, curUpY, curDownX, curDownY)
                     }
                     MotionEvent.ACTION_UP -> {
@@ -210,6 +246,7 @@ object MyShiftOverlayCalibrator {
             var dX = 0f
             var dY = 0f
             override fun onTouch(view: View, event: MotionEvent): Boolean {
+                if (isDeviceLocked(service)) return true
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         dX = view.x - event.rawX
@@ -217,9 +254,11 @@ object MyShiftOverlayCalibrator {
                     }
                     MotionEvent.ACTION_MOVE -> {
                         clampPosition(view, event.rawX + dX, event.rawY + dY)
-                        val displayMetrics = service.resources.displayMetrics
-                        curDownX = ((view.x + (view.width / 2f)) / displayMetrics.widthPixels).coerceIn(0f, 1f)
-                        curDownY = ((view.y + (view.height / 2f)) / displayMetrics.heightPixels).coerceIn(0f, 1f)
+                        val bounds = referenceBounds(service)
+                        val centerX = view.x + (view.width / 2f)
+                        val centerY = view.y + (view.height / 2f)
+                        curDownX = ((centerX - bounds.left) / bounds.width().coerceAtLeast(1)).coerceIn(0f, 1f)
+                        curDownY = ((centerY - bounds.top) / bounds.height().coerceAtLeast(1)).coerceIn(0f, 1f)
                         onCoordinatesChanged?.invoke(curUpX, curUpY, curDownX, curDownY)
                     }
                     MotionEvent.ACTION_UP -> {

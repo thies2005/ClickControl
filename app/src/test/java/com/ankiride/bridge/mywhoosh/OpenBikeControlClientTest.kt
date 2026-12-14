@@ -207,8 +207,8 @@ class OpenBikeControlClientTest {
     fun testBusyPortFallsBackToAFreePortThatIsPublished() = runBlocking(Dispatchers.IO) {
         val publisher = RecordingPublisher()
         val server = newServer(publisher)
-        ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).use { busy ->
-            assertTrue(server.startServer(busy.localPort, bindLocalhostOnly = true))
+        ServerSocket(0, 50, InetAddress.getByName("0.0.0.0")).use { busy ->
+            assertTrue(server.startServer(busy.localPort, bindLocalhostOnly = false))
             val port = awaitBound(server)
 
             // Taken: a free port is used instead, and that is the port advertised over mDNS.

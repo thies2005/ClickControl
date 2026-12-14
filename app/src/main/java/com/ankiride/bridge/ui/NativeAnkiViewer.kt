@@ -11,7 +11,6 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,9 +23,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,20 +52,25 @@ private val answerActions = mapOf(
 )
 private val gradeLabels = listOf("Again", "Hard", "Good", "Easy")
 private val gradeColors = listOf(
-    Color(0xFFDC2626), // Again (red)
-    Color(0xFF475569), // Hard (slate)
-    Color(0xFF16A34A), // Good (green)
-    Color(0xFF0284C7)  // Easy (sky blue)
+    Color(0xFFDC2626), // Again (red, >= 4.5:1 with white)
+    Color(0xFF475569), // Hard (slate, >= 7.5:1 with white)
+    Color(0xFF15803D), // Good (green-700, >= 5.0:1 with white)
+    Color(0xFF0369A1)  // Easy (sky-700, >= 5.9:1 with white)
 )
 
-// Official 3-color due counter tokens
-private val DueNewColor = Color(0xFF38BDF8)
-private val DueLearnColor = Color(0xFFFB7185)
-private val DueReviewColor = Color(0xFF34D399)
+// Official 3-color due counter tokens (WCAG AA for dark and light surfaces)
+private val DueNewDarkColor = Color(0xFF38BDF8)
+private val DueLearnDarkColor = Color(0xFFFB7185)
+private val DueReviewDarkColor = Color(0xFF34D399)
+
+private val DueNewLightColor = Color(0xFF0369A1)
+private val DueLearnLightColor = Color(0xFFBE123C)
+private val DueReviewLightColor = Color(0xFF15803D)
 
 @Composable
 internal fun NativeAnkiViewer(
     onClose: (() -> Unit)? = null,
+    darkTheme: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -109,6 +116,9 @@ internal fun NativeAnkiViewer(
 
     var showDecks by remember { mutableStateOf(false) }
     val deck = state.decks.firstOrNull { it.deckId == state.deckId }
+    val dueNewColor = if (darkTheme) DueNewDarkColor else DueNewLightColor
+    val dueLearnColor = if (darkTheme) DueLearnDarkColor else DueLearnLightColor
+    val dueReviewColor = if (darkTheme) DueReviewDarkColor else DueReviewLightColor
 
     Column(
         modifier = modifier
@@ -186,24 +196,33 @@ internal fun NativeAnkiViewer(
                     ) {
                         Text(
                             text = "${deck.newCount}",
-                            color = DueNewColor,
+                            color = dueNewColor,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            modifier = Modifier.semantics {
+                                contentDescription = "${deck.newCount} new cards"
+                            }
                         )
                         Text(
                             text = "${deck.learnCount}",
-                            color = DueLearnColor,
+                            color = dueLearnColor,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            modifier = Modifier.semantics {
+                                contentDescription = "${deck.learnCount} learning cards"
+                            }
                         )
                         Text(
                             text = "${deck.reviewCount}",
-                            color = DueReviewColor,
+                            color = dueReviewColor,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            fontSize = 13.sp,
+                            modifier = Modifier.semantics {
+                                contentDescription = "${deck.reviewCount} review cards"
+                            }
                         )
                     }
                 }
@@ -274,6 +293,7 @@ internal fun NativeAnkiViewer(
                         StudyCardWebView(
                             card = card,
                             answer = state.showingAnswer,
+                            darkTheme = darkTheme,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -402,15 +422,19 @@ private fun ColumnScope.StudyStateCard(
 }
 
 @Composable
-private fun StudyCardWebView(card: StudyCard, answer: Boolean, modifier: Modifier) {
+private fun StudyCardWebView(
+    card: StudyCard,
+    answer: Boolean,
+    darkTheme: Boolean,
+    modifier: Modifier
+) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme() || MaterialTheme.colorScheme.surface.red < 0.25f
     val surfaceBg = MaterialTheme.colorScheme.surfaceContainerLow
     val body = if (answer) card.answer else card.question
-    val html = remember(card, body, dark) {
+    val html = remember(card, body, darkTheme) {
         val template = context.assets.open("anki/card_template.html").bufferedReader().use { it.readText() }
         val css = context.assets.open("anki/flashcard.css").bufferedReader().use { it.readText() }
-        val cardClass = "card card${card.ord + 1}" + if (dark) " nightMode night_mode ankidroid_dark_mode" else ""
+        val cardClass = "card card${card.ord + 1}" + if (darkTheme) " nightMode night_mode ankidroid_dark_mode" else ""
         val replacements = mapOf("base-style" to css, "style" to card.css, "class" to cardClass, "content" to body)
         Regex("::([a-z-]+)::").replace(template) { replacements[it.groupValues[1]].orEmpty() }
     }
