@@ -353,7 +353,9 @@ class OpenBikeControlServerTest {
         assertClosedByServer(input)
         awaitTrue("the client to be forgotten") { server.connectedClientCountFlow.value == 0 }
         assertNull(server.supports(0x01))
-        assertTrue(myWhooshLog().any { it.contains("has not named itself within the identify timeout") })
+        awaitTrue("the identify timeout disconnect to be logged") {
+            myWhooshLog().any { it.contains("has not named itself within the identify timeout") }
+        }
     }
 
     @Test
